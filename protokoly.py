@@ -1,8 +1,8 @@
 # -*- coding: utf-8 -*-
 """Protokoły Pomiarów – program do protokołów z pomiarów elektrycznych (wzorowany na PROTON+)."""
-import os, sys, json, sqlite3, shutil, datetime, html, re, urllib.request, webbrowser
+import os, sys, json, sqlite3, shutil, datetime, html, re, urllib.request, webbrowser, tempfile, subprocess, threading
 
-from PySide6.QtCore import Qt, QDate, QSize, QMarginsF
+from PySide6.QtCore import Qt, QDate, QSize, QMarginsF, QObject, Signal, QTimer
 from PySide6.QtGui import (QAction, QColor, QBrush, QFont, QTextDocument, QPageLayout, QPageSize, QKeySequence,
                            QGuiApplication, QIcon)
 from PySide6.QtWidgets import (
@@ -10,11 +10,23 @@ from PySide6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView, QPushButton, QToolButton, QLabel, QLineEdit,
     QComboBox, QDateEdit, QTextEdit, QPlainTextEdit, QTreeWidget, QTreeWidgetItem, QStackedWidget, QDialog,
     QDialogButtonBox, QMessageBox, QTabWidget, QMenu, QListWidget, QListWidgetItem, QGroupBox, QFileDialog,
-    QInputDialog, QDoubleSpinBox, QSpinBox, QCheckBox, QStyle, QToolBar, QSizePolicy, QFrame)
+    QInputDialog, QDoubleSpinBox, QSpinBox, QCheckBox, QStyle, QToolBar, QSizePolicy, QFrame, QProgressDialog)
 from PySide6.QtPrintSupport import QPrinter, QPrintPreviewDialog
 
-WERSJA = "1.0"
 REPO = "bari12pl/ProtokolyPomiarow"
+INSTALATOR = "Protokoly_Pomiarow_Instalator.exe"
+
+def _numer_budowania():
+    for d in (getattr(sys, "_MEIPASS", ""), os.path.dirname(os.path.abspath(__file__))):
+        try:
+            with open(os.path.join(d, "wersja.txt"), encoding="utf-8-sig") as f:
+                return int(f.read().strip())
+        except Exception:
+            pass
+    return 0
+
+BUDOWA = _numer_budowania()
+WERSJA = f"1.{BUDOWA}" if BUDOWA else "1.x (wersja robocza)"
 APP = "Protokoły Pomiarów"
 
 # ============================================================ USTAWIENIA / BAZA
@@ -213,6 +225,26 @@ TYPY = {
         legenda="Lp – liczba porządkowa, RL1-L2 … RN-PE – zmierzone rezystancje izolacji między przewodami, "
                 "Rw – minimalna wymagana wartość rezystancji izolacji, Ocena – ocena jest pozytywna, jeżeli wszystkie "
                 "zmierzone wartości rezystancji izolacji są większe lub równe wartości wymaganej."),
+    "RI-TNC": dict(
+        skrot="RI-TNC", tytul="Badanie stanu rezystancji izolacji w obwodach instalacji elektrycznej TNC",
+        params=[("ukl", "Układ sieci", ["TNC", "TNCS"], "TNC"), ("T", "T [°C]", None, "20"),
+                ("Up", "Uprób [V]", ["250", "500", "1000"], "500")],
+        kol=[("nazwa", "Nazwa obwodu", "obw")] + [(k, k + " [MΩ]", "n") for k in
+             ["RL1-L2", "RL2-L3", "RL3-L1", "RL1-PEN", "RL2-PEN", "RL3-PEN"]] +
+            [("Rw", "Rw [MΩ]", "c"), ("ocena", "Ocena", "c"), ("uw", "Uwagi", "t")],
+        legenda="Lp – liczba porządkowa, RL1-L2 … RL3-PEN – zmierzone rezystancje izolacji między przewodami, "
+                "Rw – minimalna wymagana wartość rezystancji izolacji, Ocena – ocena jest pozytywna, jeżeli wszystkie "
+                "zmierzone wartości rezystancji izolacji są większe lub równe wartości wymaganej."),
+    "RI-TT": dict(
+        skrot="RI-TT", tytul="Badanie stanu rezystancji izolacji w obwodach instalacji elektrycznej TT",
+        params=[("ukl", "Układ sieci", ["TT"], "TT"), ("T", "T [°C]", None, "20"),
+                ("Up", "Uprób [V]", ["250", "500", "1000"], "500")],
+        kol=[("nazwa", "Nazwa obwodu", "obw")] + [(k, k + " [MΩ]", "n") for k in
+             ["RL1-L2", "RL2-L3", "RL3-L1", "RL1-PE", "RL2-PE", "RL3-PE", "RL1-N", "RL2-N", "RL3-N", "RN-PE"]] +
+            [("Rw", "Rw [MΩ]", "c"), ("ocena", "Ocena", "c"), ("uw", "Uwagi", "t")],
+        legenda="Lp – liczba porządkowa, RL1-L2 … RN-PE – zmierzone rezystancje izolacji między przewodami, "
+                "Rw – minimalna wymagana wartość rezystancji izolacji, Ocena – ocena jest pozytywna, jeżeli wszystkie "
+                "zmierzone wartości rezystancji izolacji są większe lub równe wartości wymaganej."),
     "RCD": dict(
         skrot="RCD", tytul="Badanie wyłączników różnicowoprądowych",
         params=[("ukl", "Układ sieci", ["TNS", "TNC", "TNCS", "TT", "IT"], "TNCS"), ("UL", "UL [V]", ["50", "25"], "50")],
@@ -253,7 +285,7 @@ TYPY = {
         kol=[("nazwa", "Co sprawdzono", "obw"), ("wynik", "Wynik", "l:Tak|Nie"), ("ocena", "Ocena", "c"), ("uw", "Uwagi", "t")],
         legenda="Ocena – „Tak” oznacza wynik pozytywny oględzin."),
 }
-KOLEJNOSC_TYPOW = ["SWZ", "RI-TNS", "RCD", "POCHR", "UZIOM", "ODGR", "OGL"]
+KOLEJNOSC_TYPOW = ["SWZ", "RI-TNS", "RI-TNC", "RI-TT", "RCD", "POCHR", "UZIOM", "ODGR", "OGL"]
 
 def oblicz(typ, params, d):
     """Uzupełnia pola wyliczane w słowniku d (wiersz pomiaru)."""
@@ -263,10 +295,10 @@ def oblicz(typ, params, d):
         d["Zs"] = round(u0 / (ia * wk), 2) if ia and u0 else None
         z = num(d.get("Zsz"))
         d["ocena"] = "" if z is None or d["Zs"] is None else ("Tak" if z <= d["Zs"] else "Nie")
-    elif typ == "RI-TNS":
+    elif typ.startswith("RI-"):
         up = num(p.get("Up")) or 500
         d["Rw"] = 0.5 if up <= 250 else 1.0
-        vals = [num(d.get(k)) for k in ["RL1-L2", "RL2-L3", "RL3-L1", "RL1-PE", "RL2-PE", "RL3-PE", "RL1-N", "RL2-N", "RL3-N", "RN-PE"]]
+        vals = [num(d.get(k[0])) for k in TYPY[typ]["kol"] if k[2] == "n"]
         vals = [v for v in vals if v is not None]
         d["ocena"] = "" if not vals else ("Tak" if min(vals) >= d["Rw"] else "Nie")
     elif typ == "RCD":
@@ -2110,7 +2142,7 @@ class Glowne(QMainWindow):
         n.addAction("Zmień lokalizację bazy…", self.zmien_baze)
         n.addAction("Moje imię i nazwisko (Utworzony przez)…", self.uzytkownik)
         p = mb.addMenu("Pomoc")
-        p.addAction("Sprawdź aktualizacje", self.aktualizacje)
+        p.addAction("Aktualizuj", lambda: self.aktualizacje(False))
         p.addAction("O programie", lambda: QMessageBox.about(self, APP, f"{APP} {WERSJA}\nProtokoły z pomiarów elektrycznych.\n\nBaza: {self.db.sciezka}"))
         tb = self.addToolBar("Kartoteki"); tb.setIconSize(QSize(28, 28)); tb.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
         st = self.style()
@@ -2124,12 +2156,24 @@ class Glowne(QMainWindow):
                                 ("Szablony", QStyle.SP_FileDialogContentsView, lambda: OknoKartoteki(self, self.db, "szablony").exec()),
                                 ("Alarmy", QStyle.SP_MessageBoxWarning, lambda: OknoAlarmow(self, self.db).exec())]:
             a = QAction(st.standardIcon(ik), tekst, self); a.triggered.connect(slot); tb.addAction(a)
+        tb.addSeparator()
+        self.b_akt = QAction(st.standardIcon(QStyle.SP_BrowserReload), "Aktualizuj", self)
+        self.b_akt.triggered.connect(lambda: self.aktualizacje(False)); tb.addAction(self.b_akt)
+        self._sygnal = _Sygnal(); self._sygnal.gotowe.connect(lambda: self.aktualizacje(True))
+        QTimer.singleShot(3000, lambda: threading.Thread(target=self._sprawdz_w_tle, daemon=True).start())
         self.karty = QTabWidget(); self.karty.setTabsClosable(True); self.karty.tabCloseRequested.connect(self.zamknij_idx)
         self.lista = ListaProtokolow(self, self.db)
         self.karty.addTab(self.lista, "Kartoteka protokołów")
         self.karty.tabBar().setTabButton(0, self.karty.tabBar().ButtonPosition.RightSide, None)
         self.setCentralWidget(self.karty)
         self.statusBar().showMessage(f"Baza danych: {self.db.sciezka}")
+
+    def _sprawdz_w_tle(self):
+        try:
+            if numer_wydania(najnowsze_wydanie()) > BUDOWA:
+                self._sygnal.gotowe.emit()
+        except Exception:
+            pass
 
     def dodaj_karte(self, w, tytul):
         i = self.karty.addTab(w, tytul); self.karty.setCurrentIndex(i)
@@ -2165,6 +2209,8 @@ class Glowne(QMainWindow):
                 self.karty.removeTab(i); w.deleteLater()
 
     def closeEvent(self, ev):
+        if getattr(self, "_bez_pytania", False):
+            ev.accept(); return
         for i in range(self.karty.count() - 1, 0, -1):
             w = self.karty.widget(i)
             if isinstance(w, EdycjaProtokolu) and not w.czy_mozna_zamknac():
@@ -2205,16 +2251,76 @@ class Glowne(QMainWindow):
         if ok:
             self.ust["uzytkownik"] = t.strip(); zapisz_ustawienia(self.ust)
 
-    def aktualizacje(self):
+    def aktualizacje(self, cicho=False):
         try:
-            req = urllib.request.Request(f"https://api.github.com/repos/{REPO}/releases/latest", headers={"User-Agent": "ProtokolyPomiarow"})
-            with urllib.request.urlopen(req, timeout=10) as r:
-                rel = json.load(r)
-            nazwa = rel.get("name") or rel.get("tag_name", "")
-            if pytaj(self, f"Najnowsze wydanie na GitHubie:\n{nazwa}\n\nTwoja wersja: {WERSJA}\n\nOtworzyć stronę pobierania?"):
-                webbrowser.open(rel.get("html_url", f"https://github.com/{REPO}/releases"))
+            rel = najnowsze_wydanie()
         except Exception as ex:
-            QMessageBox.warning(self, APP, f"Nie udało się sprawdzić aktualizacji.\n{ex}")
+            if not cicho:
+                QMessageBox.warning(self, APP, f"Nie udało się sprawdzić aktualizacji (brak internetu?).\n{ex}")
+            return
+        nr = numer_wydania(rel)
+        if nr <= BUDOWA:
+            if not cicho:
+                QMessageBox.information(self, APP, f"Masz najnowszą wersję ({WERSJA}).")
+            return
+        if cicho:
+            self.b_akt.setText(f"Aktualizuj  (nowa: 1.{nr})")
+            self.statusBar().showMessage(f"Dostępna nowa wersja 1.{nr} – kliknij „Aktualizuj” na pasku u góry.")
+            return
+        if not pytaj(self, f"Dostępna jest nowa wersja 1.{nr} (masz {WERSJA}).\n\nPobrać i zainstalować teraz?\n"
+                           "Program zamknie się na chwilę i uruchomi ponownie. Twoje protokoły zostają bez zmian."):
+            return
+        url = next((a["browser_download_url"] for a in rel.get("assets", []) if a.get("name") == INSTALATOR), None)
+        if not url:
+            QMessageBox.warning(self, APP, "W najnowszym wydaniu nie ma instalatora. Spróbuj za kilka minut."); return
+        # zamknij otwarte protokoły (z pytaniem o zapis)
+        for i in range(self.karty.count() - 1, 0, -1):
+            w = self.karty.widget(i)
+            if isinstance(w, EdycjaProtokolu) and not w.czy_mozna_zamknac():
+                return
+        cel = os.path.join(tempfile.gettempdir(), INSTALATOR)
+        pd = QProgressDialog("Pobieranie aktualizacji…", "Anuluj", 0, 100, self)
+        pd.setWindowTitle(APP); pd.setWindowModality(Qt.WindowModal); pd.setMinimumDuration(0)
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "ProtokolyPomiarow"})
+            with urllib.request.urlopen(req, timeout=60) as r, open(cel, "wb") as f:
+                razem = int(r.headers.get("Content-Length") or 0); mam = 0
+                while True:
+                    kaw = r.read(256 * 1024)
+                    if not kaw:
+                        break
+                    f.write(kaw); mam += len(kaw)
+                    if razem:
+                        pd.setValue(int(mam * 100 / razem))
+                    QApplication.processEvents()
+                    if pd.wasCanceled():
+                        return
+            pd.setValue(100)
+        except Exception as ex:
+            pd.close(); QMessageBox.warning(self, APP, f"Nie udało się pobrać aktualizacji.\n{ex}"); return
+        try:
+            self.auto_kopia()
+        except Exception:
+            pass
+        self.db.c.commit()
+        subprocess.Popen([cel, "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS"])
+        self._bez_pytania = True
+        QApplication.quit()
+
+
+def najnowsze_wydanie():
+    req = urllib.request.Request(f"https://api.github.com/repos/{REPO}/releases/latest", headers={"User-Agent": "ProtokolyPomiarow"})
+    with urllib.request.urlopen(req, timeout=10) as r:
+        return json.load(r)
+
+
+def numer_wydania(rel):
+    m = re.search(r"(\d+)", rel.get("tag_name", ""))
+    return int(m.group(1)) if m else 0
+
+
+class _Sygnal(QObject):
+    gotowe = Signal()
 
 
 def main():

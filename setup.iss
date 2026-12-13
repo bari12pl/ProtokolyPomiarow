@@ -17,6 +17,8 @@ UninstallDisplayIcon={app}\Protokoly_Pomiarow.exe
 Compression=lzma2
 SolidCompression=yes
 WizardStyle=modern
+CloseApplications=force
+RestartApplications=no
 
 [Languages]
 Name: "polish"; MessagesFile: "compiler:Languages\Polish.isl"
@@ -33,3 +35,4 @@ Name: "{autodesktop}\Protokoły Pomiarów"; Filename: "{app}\Protokoly_Pomiarow.
 
 [Run]
 Filename: "{app}\Protokoly_Pomiarow.exe"; Description: "Uruchom program"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Protokoly_Pomiarow.exe"; Flags: nowait; Check: WizardSilent
