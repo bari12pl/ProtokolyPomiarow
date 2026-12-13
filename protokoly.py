@@ -26,8 +26,14 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.7"
-WERSJA = f"{WERSJA_PLIKU} (budowa {BUDOWA})" if BUDOWA else f"{WERSJA_PLIKU} (wersja robocza)"
+WERSJA_PLIKU = "1.8"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA = WERSJA_PLIKU
+
+
+def wersja_krotka(tekst):
+    """'v1.8' -> (1, 8). Stare wydania z samym numerem budowania (np. 'v6') traktujemy jako starsze."""
+    liczby = [int(x) for x in re.findall(r"\d+", tekst or "")]
+    return tuple(liczby) if len(liczby) >= 2 else (0,)
 APP = "Protokoły Pomiarów"
 
 # ============================================================ USTAWIENIA / BAZA
@@ -2805,7 +2811,7 @@ class Glowne(QMainWindow):
 
     def _sprawdz_w_tle(self):
         try:
-            if numer_wydania(najnowsze_wydanie()) > BUDOWA:
+            if wersja_krotka(najnowsze_wydanie().get("tag_name")) > wersja_krotka(WERSJA):
                 self._sygnal.gotowe.emit()
         except Exception:
             pass
@@ -2941,16 +2947,16 @@ class Glowne(QMainWindow):
             if not cicho:
                 QMessageBox.warning(self, APP, f"Nie udało się sprawdzić aktualizacji (brak internetu?).\n{ex}")
             return
-        nr = numer_wydania(rel)
-        if nr <= BUDOWA:
+        nowa = rel.get("tag_name", "").lstrip("v")
+        if wersja_krotka(nowa) <= wersja_krotka(WERSJA):
             if not cicho:
                 QMessageBox.information(self, APP, f"Masz najnowszą wersję ({WERSJA}).")
             return
         if cicho:
-            self.b_akt.setText(f"Aktualizuj  (nowa budowa {nr})")
-            self.statusBar().showMessage(f"Dostępna nowa wersja (budowa {nr}) – kliknij „Aktualizuj” na pasku u góry.")
+            self.b_akt.setText(f"Aktualizuj  (nowa: {nowa})")
+            self.statusBar().showMessage(f"Dostępna nowa wersja {nowa} – kliknij „Aktualizuj” na pasku u góry.")
             return
-        if not pytaj(self, f"Dostępna jest nowa wersja – budowa {nr} (masz {WERSJA}).\n\nPobrać i zainstalować teraz?\n"
+        if not pytaj(self, f"Dostępna jest nowa wersja {nowa} (masz {WERSJA}).\n\nPobrać i zainstalować teraz?\n"
                            "Program zamknie się na chwilę i uruchomi ponownie. Twoje protokoły zostają bez zmian."):
             return
         url = next((a["browser_download_url"] for a in rel.get("assets", []) if a.get("name") == INSTALATOR), None)
