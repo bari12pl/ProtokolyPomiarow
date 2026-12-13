@@ -22,8 +22,11 @@ jobs:
       - name: Instalacja bibliotek
         run: pip install -r requirements.txt
 
-      - name: Numer wersji
-        run: Set-Content -Path wersja.txt -Value "${{ github.run_number }}"
+      - name: Numer wersji z pliku protokoly.py
+        run: |
+          $w = (Select-String -Path protokoly.py -Pattern 'WERSJA_PLIKU = "([^"]+)"').Matches[0].Groups[1].Value
+          Set-Content -Path wersja.txt -Value "${{ github.run_number }}"
+          "WERSJA=$w" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
       - name: Budowanie programu
         run: pyinstaller --noconfirm --onedir --windowed --name Protokoly_Pomiarow --icon ikona.ico --add-data "ikona.ico;." --add-data "wersja.txt;." protokoly.py
@@ -31,7 +34,7 @@ jobs:
       - name: Budowanie instalatora
         run: |
           choco install innosetup -y --no-progress
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DWersja=1.${{ github.run_number }}" setup.iss
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DWersja=${{ env.WERSJA }}" setup.iss
 
       - name: Wersja bez instalacji
         run: Compress-Archive -Path dist\Protokoly_Pomiarow -DestinationPath Protokoly_Pomiarow_bez_instalacji.zip
@@ -39,8 +42,9 @@ jobs:
       - name: Publikacja do pobrania
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v${{ github.run_number }}
-          name: Protokoły Pomiarów – wersja 1.${{ github.run_number }}
+          tag_name: v${{ env.WERSJA }}
+          name: Protokoły Pomiarów ${{ env.WERSJA }}
+          make_latest: true
           body: |
             Protokoly_Pomiarow_Instalator.exe – instalacja z menu Start i skrótem na pulpicie (polecane).
             Protokoly_Pomiarow_bez_instalacji.zip – rozpakuj i uruchom Protokoly_Pomiarow.exe.
