@@ -17,12 +17,16 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+          cache: 'pip'
 
       - name: Instalacja bibliotek
         run: pip install -r requirements.txt
 
+      - name: Numer wersji
+        run: Set-Content -Path wersja.txt -Value "${{ github.run_number }}"
+
       - name: Budowanie programu
-        run: pyinstaller --noconfirm --onedir --windowed --name Protokoly_Pomiarow --icon ikona.ico --add-data "ikona.ico;." protokoly.py
+        run: pyinstaller --noconfirm --onedir --windowed --name Protokoly_Pomiarow --icon ikona.ico --add-data "ikona.ico;." --add-data "wersja.txt;." protokoly.py
 
       - name: Budowanie instalatora
         run: |
