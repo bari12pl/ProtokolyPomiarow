@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.20"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.21"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -1195,7 +1195,7 @@ class EdycjaZabezpieczenia(QDialog):
         super().__init__(rodzic)
         self.db, self.zid, self.rodzaj = db, zid, rodzaj
         self.setWindowTitle("Edycja zabezpieczenia")
-        self.resize(760, 560)
+        self.resize(800, 580)
         r = db.q1("SELECT * FROM zabezpieczenia WHERE id=?", (zid,)) if zid else None
         lay = QVBoxLayout(self)
         f = QFormLayout()
@@ -1209,33 +1209,75 @@ class EdycjaZabezpieczenia(QDialog):
             h.addWidget(QLabel("Ustaw typ charakterystyki:"))
             self.ch = QComboBox(); self.ch.addItems([""] + list(KROTNOSC))
             if r and r["charakterystyka"]:
+                if self.ch.findText(r["charakterystyka"]) < 0:
+                    self.ch.addItem(r["charakterystyka"])
                 self.ch.setCurrentText(r["charakterystyka"])
             self.ch.activated.connect(self.ustaw)
             h.addWidget(self.ch)
             lay.addLayout(h)
-            self.t = QTableWidget(len(IN_LISTA), len(TA_LISTA))
-            self.t.setHorizontalHeaderLabels([fmt(t) + " s" for t in TA_LISTA])
-            self.t.setVerticalHeaderLabels([f"In {i} A" for i in IN_LISTA])
             mapa = {}
             if zid:
                 for x in db.q("SELECT * FROM zab_ia WHERE zab_id=?", (zid,)):
                     mapa[(x["i_n"], x["ta"])] = x["ia"]
-            for i, i_n in enumerate(IN_LISTA):
-                for j, ta in enumerate(TA_LISTA):
-                    v = mapa.get((float(i_n), float(ta)))
-                    self.t.setItem(i, j, QTableWidgetItem(fmt(v) if v is not None else ""))
+            # tylko wiersze In, które mają wartości (nowe zabezpieczenie: typowe prądy do wypełnienia)
+            ins = sorted({k[0] for k in mapa}) or [float(i) for i in IN_LISTA]
+            self.t = QTableWidget(0, len(TA_LISTA))
+            self.t.setHorizontalHeaderLabels([fmt(t) + " s" for t in TA_LISTA])
+            for i_n in ins:
+                self._wiersz(i_n, {ta: mapa.get((i_n, float(ta))) for ta in TA_LISTA})
             lay.addWidget(self.t)
-            lay.addWidget(QLabel("Puste pole = brak tej wartości In / czasu dla tego zabezpieczenia. "
-                                 "Dla wkładek topikowych wpisz Ia z charakterystyki producenta."))
+            h = QHBoxLayout()
+            h.addWidget(btn("Dodaj prąd In…", self.dodaj_in, QStyle.SP_FileIcon))
+            h.addWidget(btn("Usuń zaznaczony wiersz", self.usun_in, QStyle.SP_TrashIcon))
+            h.addWidget(btn("Usuń puste wiersze", self.usun_puste)); h.addStretch()
+            lay.addLayout(h)
+            lay.addWidget(QLabel("Puste pole = brak tej wartości. Dla wkładek topikowych wpisz Ia z charakterystyki producenta."))
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.accepted.connect(self.zapisz); bb.rejected.connect(self.reject)
         lay.addWidget(bb)
+
+    def _ins(self):
+        return [self.t.verticalHeaderItem(i).data(Qt.UserRole) for i in range(self.t.rowCount())]
+
+    def _wiersz(self, i_n, wart=None):
+        ins = self._ins()
+        poz = next((k for k, v in enumerate(ins) if v > i_n), len(ins))
+        self.t.insertRow(poz)
+        hd = QTableWidgetItem(f"In {fmt(i_n)} A"); hd.setData(Qt.UserRole, float(i_n))
+        self.t.setVerticalHeaderItem(poz, hd)
+        for j, ta in enumerate(TA_LISTA):
+            v = (wart or {}).get(ta)
+            self.t.setItem(poz, j, QTableWidgetItem(fmt(v) if v is not None else ""))
+        return poz
+
+    def dodaj_in(self):
+        v, ok = QInputDialog.getDouble(self, "Dodaj prąd", "Prąd znamionowy In [A]:", 16, 0.1, 10000, 1)
+        if not ok:
+            return
+        if float(v) in self._ins():
+            QMessageBox.information(self, APP, "Ten prąd już jest w tabeli."); return
+        mn = KROTNOSC.get(self.ch.currentText())
+        poz = self._wiersz(float(v), {ta: mn * v for ta in TA_LISTA} if mn else None)
+        self.t.setCurrentCell(poz, 0)
+
+    def usun_in(self):
+        r = self.t.currentRow()
+        if r >= 0:
+            self.t.removeRow(r)
+
+    def usun_puste(self):
+        for i in range(self.t.rowCount() - 1, -1, -1):
+            if all(not self.t.item(i, j).text().strip() for j in range(self.t.columnCount())):
+                self.t.removeRow(i)
 
     def ustaw(self):
         mn = KROTNOSC.get(self.ch.currentText())
         if not mn:
             return
-        for i, i_n in enumerate(IN_LISTA):
+        if self.t.rowCount() == 0:
+            for i_n in IN_LISTA:
+                self._wiersz(float(i_n))
+        for i, i_n in enumerate(self._ins()):
             for j in range(len(TA_LISTA)):
                 self.t.item(i, j).setText(fmt(mn * i_n))
 
@@ -1251,7 +1293,7 @@ class EdycjaZabezpieczenia(QDialog):
                                  (self.rodzaj, self.nazwa.text().strip(), self.prod.text().strip(), ch))
         if self.rodzaj == "N":
             self.db.c.execute("DELETE FROM zab_ia WHERE zab_id=?", (self.zid,))
-            for i, i_n in enumerate(IN_LISTA):
+            for i, i_n in enumerate(self._ins()):
                 for j, ta in enumerate(TA_LISTA):
                     v = num(self.t.item(i, j).text())
                     if v is not None:
