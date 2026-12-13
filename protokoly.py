@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.10"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.11"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -591,9 +591,20 @@ class OknoObwodow(QDialog):
         lay = QVBoxLayout(self)
         h = QHBoxLayout()
         self.sz = QLineEdit(); self.sz.setPlaceholderText("Szukaj…"); self.sz.textChanged.connect(self.odswiez); h.addWidget(self.sz)
-        self.wsz = QCheckBox("Pokaż wszystkie nazwy"); self.wsz.toggled.connect(self.odswiez)
+        h.addWidget(QLabel("Pokaż:"))
+        self.filtr = QComboBox()
+        opcje = []
         if typ:
-            h.addWidget(self.wsz)
+            opcje.append(("grupy" if typ == "GRUPA" else f"tylko {typ}", typ))
+        opcje.append(("wszystkie nazwy", "*"))
+        opcje += [(f"tylko {t}", t) for t in typy_do_wyboru() if t != typ and t != "GRUPA"]
+        if typ != "GRUPA":
+            opcje.append(("grupy", "GRUPA"))
+        opcje.append(("bez przypisania", ""))
+        for etyk, kl in opcje:
+            self.filtr.addItem(etyk, kl)
+        self.filtr.currentIndexChanged.connect(self.odswiez)
+        h.addWidget(self.filtr)
         lay.addLayout(h)
         self.t = QTableWidget(0, 2); self.t.setHorizontalHeaderLabels(["Nazwa obwodu", "Dotyczy pomiarów"])
         self.t.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch); self.t.setColumnWidth(1, 240)
@@ -622,12 +633,12 @@ class OknoObwodow(QDialog):
             typy = [t for t in (r["typy"] or "").split(",") if t]
             if s and s not in (r["nazwa"] or "").lower():
                 continue
-            if self.typ and not self.wsz.isChecked():
-                if self.typ == "GRUPA":
-                    if "GRUPA" not in typy:
-                        continue
-                elif typy and self.typ not in typy:
+            f = self.filtr.currentData()
+            if f == "":
+                if typy:
                     continue
+            elif f != "*" and f not in typy:
+                continue
             pok.append((r, typy))
         self.t.setRowCount(len(pok))
         for i, (r, typy) in enumerate(pok):
