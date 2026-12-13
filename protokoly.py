@@ -2,9 +2,9 @@
 """Protokoły Pomiarów – program do protokołów z pomiarów elektrycznych (wzorowany na PROTON+)."""
 import os, sys, json, sqlite3, shutil, datetime, html, re, urllib.request, webbrowser, tempfile, subprocess, threading
 
-from PySide6.QtCore import Qt, QDate, QSize, QMarginsF, QObject, Signal, QTimer, QByteArray, QBuffer, QIODevice, QUrl
+from PySide6.QtCore import Qt, QDate, QSize, QSizeF, QRectF, QMarginsF, QObject, Signal, QTimer, QByteArray, QBuffer, QIODevice, QUrl
 from PySide6.QtGui import (QAction, QColor, QBrush, QFont, QTextDocument, QPageLayout, QPageSize, QKeySequence,
-                           QGuiApplication, QIcon, QImage, QPixmap)
+                           QGuiApplication, QIcon, QImage, QPixmap, QPainter)
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QFormLayout, QSplitter,
     QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView, QPushButton, QToolButton, QLabel, QLineEdit,
@@ -26,7 +26,8 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA = f"1.{BUDOWA}" if BUDOWA else "1.x (wersja robocza)"
+WERSJA_PLIKU = "1.7"
+WERSJA = f"{WERSJA_PLIKU} (budowa {BUDOWA})" if BUDOWA else f"{WERSJA_PLIKU} (wersja robocza)"
 APP = "Protokoły Pomiarów"
 
 # ============================================================ USTAWIENIA / BAZA
@@ -1708,6 +1709,16 @@ class PanelUwagi(QWidget):
         else:
             self.nast.setDate(s2q(p["data_bad"]).addYears(5))
         self.wyk = [r["wykonawca_id"] for r in self.ed.db.q("SELECT wykonawca_id FROM prot_wykonawcy WHERE prot_id=? ORDER BY poz", (p["id"],))]
+        if not self.wyk:
+            # protokół bez pomiarowca (np. utworzony w starszej wersji) – wstaw domyślnego i jego mierniki
+            self.wyk = [r["id"] for r in self.ed.db.q("SELECT id FROM wykonawcy WHERE domyslny=1 ORDER BY nazwisko")]
+            for w in self.wyk:
+                for m in self.ed.db.q("SELECT miernik_id FROM wyk_mierniki WHERE wyk_id=?", (w,)):
+                    if m["miernik_id"] not in self.ed.p_nag.mierniki:
+                        self.ed.p_nag.mierniki.append(m["miernik_id"])
+            if self.wyk:
+                self.ed.p_nag.pokaz_mierniki()
+                self._dodano_dom = True
         self.pokaz_wyk()
 
     def pokaz_wyk(self):
@@ -1936,6 +1947,8 @@ class EdycjaProtokolu(QWidget):
         self.korzen = wczytaj_drzewo(db, pid)
         self.buduj_drzewo()
         self.zmiany = False
+        if getattr(self.p_uw, "_dodano_dom", False):
+            self.zmiany = True
         for e in (self.p_nag.numer, self.p_nag.zn, self.p_nag.za, self.p_nag.on, self.p_nag.ol):
             e.textEdited.connect(self.zmieniono)
         self.p_nag.dprot.dateChanged.connect(self.zmieniono); self.p_nag.dbad.dateChanged.connect(self.zmieniono)
@@ -2139,7 +2152,10 @@ class EdycjaProtokolu(QWidget):
 def e(s):
     return html.escape("" if s is None else str(s))
 
-def html_protokolu(db, pid):
+def html_protokolu(db, pid, strony=None):
+    strony = strony or {}
+    A = lambda k: f'<a name="P{pid}_{k}"></a>'
+    nr = lambda k: str(strony.get(f"P{pid}_{k}", "\u00a0\u00a0"))
     p = db.q1("SELECT * FROM protokoly WHERE id=?", (pid,))
     korzen = wczytaj_drzewo(db, pid)
     tabele = []
@@ -2191,10 +2207,12 @@ def html_protokolu(db, pid):
     h.append('<p style="page-break-before:always"></p>')
     h.append(f'<p style="text-align:right">Data dokumentu: {e(p["data_prot"])}</p>')
     h.append(f'<h1 style="font-size:15pt">Protokół nr {e(p["numer"])}</h1><p style="text-align:center">{e(p["rodzaj"])}</p>')
-    h.append("<h2>Spis treści</h2><p>1. Nagłówek<br>2. Uwagi oraz wnioski<br>3. Wyniki pomiarów<br>" +
-             "".join(f"&nbsp;&nbsp;&nbsp;– {e(TYPY[t]['tytul'])}<br>" for t in typy_uzyte) +
-             "".join(f"{4 + i}. {e(d['tytul'])}<br>" for i, d in enumerate(dok)) + "</p>")
-    h.append("<h2>1. Nagłówek</h2>")
+    poz = [("1. Nagłówek", "nag"), ("2. Uwagi oraz wnioski", "uw"), ("3. Wyniki pomiarów", "wyn")]
+    poz += [("\u00a0\u00a0\u00a0\u00a0– " + TYPY[t]["tytul"], "t_" + t) for t in typy_uzyte]
+    poz += [(f"{4 + i}. {d['tytul']}", f"d_{i}") for i, d in enumerate(dok)]
+    h.append("<h2>Spis treści</h2><table width='100%' cellpadding='1'>" +
+             "".join(f"<tr><td>{e(t)}</td><td width='40' align='right'>{nr(k)}</td></tr>" for t, k in poz) + "</table>")
+    h.append(f"<h2>{A('nag')}1. Nagłówek</h2>")
     h.append('<table cellpadding="2">'
              f'<tr><td width="170"><b>Zleceniodawca:</b></td><td>{e(p["zlec_nazwa"])}, {e(p["zlec_adres"])}</td></tr>'
              f'<tr><td><b>Obiekt:</b></td><td>{e(p["obiekt_nazwa"])}, {e(p["lokalizacja"])}</td></tr>'
@@ -2202,7 +2220,7 @@ def html_protokolu(db, pid):
     if mier:
         h.append('<h3>Przyrządy pomiarowe</h3><table class="t" width="100%" cellspacing="0"><tr><th>Typ</th><th>Nazwa miernika</th><th>Numer seryjny</th></tr>' +
                  "".join(f'<tr><td>{e(m["typ"])}</td><td>{e(m["nazwa"])}</td><td>{e(m["numer"])}</td></tr>' for m in mier) + "</table>")
-    h.append("<h2>2. Uwagi oraz wnioski</h2>")
+    h.append(f"<h2>{A('uw')}2. Uwagi oraz wnioski</h2>")
     h.append(f'<p><b>Orzeczenie:</b> {e(p["orzeczenie"])}</p>')
     if (p["uwagi"] or "").strip():
         h.append("<p><b>Uwagi do pomiarów:</b><br>" + e(p["uwagi"]).replace("\n", "<br>") + "</p>")
@@ -2211,7 +2229,8 @@ def html_protokolu(db, pid):
     if pieczatki:
         h.append(f"<p>{pieczatki}</p>")
     # --- wyniki
-    h.append('<h2 style="page-break-before:always">3. Wyniki pomiarów</h2>')
+    h.append(f'<h2 style="page-break-before:always">{A("wyn")}3. Wyniki pomiarów</h2>')
+    byl_typ = set()
     op = opcje_druku(p)
     tabele = [(o, t) for o, t in tabele if t["wiersze"]]
     if op["kolejnosc"] == "rodzaje":
@@ -2221,10 +2240,13 @@ def html_protokolu(db, pid):
     for o, t in tabele:
         d = TYPY[t["typ"]]
         nowa = False
+        kotwica = "" if t["typ"] in byl_typ else A("t_" + t["typ"])
+        byl_typ.add(t["typ"])
         if op["kolejnosc"] == "rodzaje":
             if t["typ"] != ost_typ:
                 nowa = op["strona_typ"] and not pierwsza
-                h.append(f'<h2 style="font-size:11.5pt{"; page-break-before:always" if nowa else ""}">{e(d["tytul"])}</h2>')
+                h.append(f'<h2 style="font-size:11.5pt{"; page-break-before:always" if nowa else ""}">{kotwica}{e(d["tytul"])}</h2>')
+                kotwica = ""
                 ost_obiekt = object()
             if o is not ost_obiekt and o is not None:
                 nowa2 = op["strona_pom"] and not pierwsza and t["typ"] == ost_typ
@@ -2242,7 +2264,7 @@ def html_protokolu(db, pid):
             styl = ' style="page-break-before:always"' if (op["strona_typ"] and not pierwsza and o is ost_obiekt) else ""
             ost_obiekt = o
             par = ", ".join(f"{etyk}: {e(t['params'].get(k, dom))}" for k, etyk, op_, dom in d["params"])
-            h.append(f'<h3{styl}>{e(d["tytul"])}</h3>' + (f'<p style="font-size:8pt">{par}</p>' if par else ""))
+            h.append(f'<h3{styl}>{kotwica}{e(d["tytul"])}</h3>' + (f'<p style="font-size:8pt">{par}</p>' if par else ""))
         pierwsza = False
         kol = [k for k in d["kol"] if k[0] != "uw"]
         h.append('<table class="t" width="100%" cellspacing="0"><tr><th>Lp</th>' + "".join(("<th width='22%'>" if k[0] == "nazwa" else "<th>") + e(k[1]) + "</th>" for k in kol) + "</tr>")
@@ -2271,9 +2293,9 @@ def html_protokolu(db, pid):
         if uwagi_wierszy:
             h.append('<p style="font-size:8pt"><b>Uwagi:</b> ' + "; ".join(e(x) for x in uwagi_wierszy) + "</p>")
     # --- dokumenty dodatkowe
-    for d in dok:
+    for i, d in enumerate(dok):
         h.append('<p style="page-break-before:always"></p>')
-        h.append(f"<h2>{e(d['tytul'])}</h2>")
+        h.append(f"<h2>{A('d_' + str(i))}{e(d['tytul'])}</h2>")
         tresc = d["tresc"] or ""
         if tresc.startswith(d["tytul"]):
             tresc = tresc[len(d["tytul"]):].lstrip()
@@ -2319,15 +2341,72 @@ class DialogOpcjiDruku(QDialog):
                 "strona_pom": self.c1.isChecked(), "strona_typ": self.c2.isChecked(), "pieczatki": self.c3.isChecked()}
 
 
-def dokument(db, pids):
+# Układ strony A4: marginesy 15 mm, na dole 8 mm na numer strony. Dokument układany w jednostkach 96 dpi.
+DPI = 96.0
+OBSZAR_MM = (180.0, 259.0)
+STOPKA_MM = 8.0
+
+
+def _nowy_doc(db):
     doc = QTextDocument()
+    img = QImage(1, 1, QImage.Format_RGB32)
+    img.setDotsPerMeterX(round(DPI / 0.0254)); img.setDotsPerMeterY(round(DPI / 0.0254))
+    doc._urz = img
+    doc.documentLayout().setPaintDevice(img)
     doc.setDefaultFont(QFont("Arial", 9))
+    doc.setDocumentMargin(0)
+    doc.setPageSize(QSizeF(OBSZAR_MM[0] / 25.4 * DPI, OBSZAR_MM[1] / 25.4 * DPI))
     for r in db.q("SELECT id, pieczatka FROM wykonawcy WHERE pieczatka IS NOT NULL"):
         im = QImage.fromData(bytes(r["pieczatka"]))
         if not im.isNull():
             doc.addResource(QTextDocument.ImageResource, QUrl(f"pieczatka_{r['id']}"), im)
-    doc.setHtml('<p style="page-break-before:always"></p>'.join(html_protokolu(db, p) for p in pids))
     return doc
+
+
+def _strony_kotwic(doc):
+    wynik = {}
+    wys = doc.pageSize().height()
+    lay = doc.documentLayout()
+    b = doc.begin()
+    while b.isValid():
+        it = b.begin()
+        while not it.atEnd():
+            fr = it.fragment()
+            if fr.isValid():
+                for n in fr.charFormat().anchorNames():
+                    wynik.setdefault(n, int(lay.blockBoundingRect(b).top() // wys) + 1)
+            it += 1
+        b = b.next()
+    return wynik
+
+
+def dokument(db, pids):
+    """Dwa przebiegi: najpierw układ strony, potem spis treści z numerami stron."""
+    sklej = lambda strony: '<p style="page-break-before:always"></p>'.join(html_protokolu(db, p, strony) for p in pids)
+    doc = _nowy_doc(db)
+    doc.setHtml(sklej({}))
+    strony = _strony_kotwic(doc)
+    doc = _nowy_doc(db)
+    doc.setHtml(sklej(strony))
+    return doc
+
+
+def rysuj(doc, printer):
+    p = QPainter(printer)
+    skala = printer.resolution() / DPI
+    ps = doc.pageSize(); n = doc.pageCount()
+    stopka = STOPKA_MM / 25.4 * DPI
+    f = QFont("Arial"); f.setPixelSize(11)
+    for i in range(n):
+        if i:
+            printer.newPage()
+        p.save(); p.scale(skala, skala); p.translate(0, -i * ps.height())
+        doc.drawContents(p, QRectF(0, i * ps.height(), ps.width(), ps.height()))
+        p.restore()
+        p.save(); p.scale(skala, skala); p.setFont(f); p.setPen(QColor("#444"))
+        p.drawText(QRectF(0, ps.height() + stopka * 0.35, ps.width(), stopka * 0.6), Qt.AlignRight | Qt.AlignVCenter, f"Strona {i + 1} z {n}")
+        p.restore()
+    p.end()
 
 
 def drukarka():
@@ -2342,7 +2421,7 @@ def podglad_wydruku(rodzic, db, pids):
     dlg = QPrintPreviewDialog(pr, rodzic)
     dlg.setWindowTitle("Podgląd wydruku")
     dlg.resize(1100, 900)
-    dlg.paintRequested.connect(lambda p: doc.print_(p))
+    dlg.paintRequested.connect(lambda p: rysuj(doc, p))
     # przycisk zapisu PDF
     tb = dlg.findChild(QToolBar)
     if tb:
@@ -2362,7 +2441,7 @@ def zapisz_pdf(rodzic, db, pids, sciezka=None):
     pr = drukarka()
     pr.setOutputFormat(QPrinter.PdfFormat)
     pr.setOutputFileName(sciezka)
-    dokument(db, pids).print_(pr)
+    rysuj(dokument(db, pids), pr)
     return sciezka
 
 # ============================================================ ZESTAWIENIE
@@ -2868,10 +2947,10 @@ class Glowne(QMainWindow):
                 QMessageBox.information(self, APP, f"Masz najnowszą wersję ({WERSJA}).")
             return
         if cicho:
-            self.b_akt.setText(f"Aktualizuj  (nowa: 1.{nr})")
-            self.statusBar().showMessage(f"Dostępna nowa wersja 1.{nr} – kliknij „Aktualizuj” na pasku u góry.")
+            self.b_akt.setText(f"Aktualizuj  (nowa budowa {nr})")
+            self.statusBar().showMessage(f"Dostępna nowa wersja (budowa {nr}) – kliknij „Aktualizuj” na pasku u góry.")
             return
-        if not pytaj(self, f"Dostępna jest nowa wersja 1.{nr} (masz {WERSJA}).\n\nPobrać i zainstalować teraz?\n"
+        if not pytaj(self, f"Dostępna jest nowa wersja – budowa {nr} (masz {WERSJA}).\n\nPobrać i zainstalować teraz?\n"
                            "Program zamknie się na chwilę i uruchomi ponownie. Twoje protokoły zostają bez zmian."):
             return
         url = next((a["browser_download_url"] for a in rel.get("assets", []) if a.get("name") == INSTALATOR), None)
