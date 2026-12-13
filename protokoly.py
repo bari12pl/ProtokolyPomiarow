@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.26"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.28"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -2094,30 +2094,47 @@ class PanelTabeli(QWidget):
         lay = QVBoxLayout(self)
         self.tytul = QLabel(); f = self.tytul.font(); f.setBold(True); f.setPointSize(f.pointSize() + 1); self.tytul.setFont(f)
         lay.addWidget(self.tytul)
-        self.par_box = QHBoxLayout(); lay.addLayout(self.par_box)
-        tb = QHBoxLayout()
-        for tekst, slot, ik in [("Pomiar", self.dodaj_pomiar, QStyle.SP_FileIcon), ("Grupa", self.dodaj_grupe, QStyle.SP_DirIcon),
-                                ("Kopiuj wiersz", self.kopiuj, None), ("Usuń", self.usun, QStyle.SP_TrashIcon),
-                                ("W górę", lambda: self.przesun(-1), QStyle.SP_ArrowUp),
-                                ("W dół", lambda: self.przesun(1), QStyle.SP_ArrowDown),
-                                ("Kreator…", self.kreator, QStyle.SP_FileDialogNewFolder)]:
-            tb.addWidget(btn(tekst, slot, ik))
-        # Dedykowane przyciski generatora wzorowane na PROTON+ (widoczne zależnie od typu tabeli)
-        self.b_ri_1f = btn("Generuj 1-fazowe", lambda: self.generuj_ri_tryb("1F"), QStyle.SP_ArrowForward)
-        self.b_ri_1f.setToolTip("Generuj pomiary 1-fazowe (RL1-PE, RL1-N, RN-PE) dla zaznaczonych lub wszystkich wierszy")
-        self.b_ri_3f = btn("Generuj 3-fazowe", lambda: self.generuj_ri_tryb("3F"), QStyle.SP_ArrowRight)
-        self.b_ri_3f.setToolTip("Generuj pomiary 3-fazowe (wszystkie pary przewodów) dla zaznaczonych lub wszystkich wierszy")
-        self.b_ri_ust = btn("Ustawienia generatora…", self.ustawienia_gen_ri, QStyle.SP_FileDialogDetailedView)
-        self.b_ri_ust.setToolTip("Ustawienia generatora wartości losowych RI (wartość bazowa, 1. kolumna, zakres %, miejsca po przecinku)")
 
-        self.b_swz_wyp = btn("Wypełnij wartości (Zsz)…", self.wypelnij_swz_dialog, QStyle.SP_CommandLink)
+        # Wiersz parametrów tabeli + opcja przejścia Enterem po prawej stronie (zawsze widoczna)
+        par_row = QHBoxLayout()
+        self.par_box = QHBoxLayout()
+        par_row.addLayout(self.par_box)
+        par_row.addStretch()
+        self.enter_w_dol = QCheckBox("Enter → następny wiersz"); self.enter_w_dol.setChecked(True)
+        par_row.addWidget(self.enter_w_dol)
+        lay.addLayout(par_row)
+
+        # Kompaktowy pasek narzędzi wierszy tabeli (bez dublowania przycisków z drzewa)
+        tb = QHBoxLayout()
+        tb.setSpacing(4)
+        for tekst, slot, ik in [("Pomiar", self.dodaj_pomiar, QStyle.SP_FileIcon),
+                                ("Grupa", self.dodaj_grupe, QStyle.SP_DirIcon),
+                                ("Kopiuj", self.kopiuj, None),
+                                ("Usuń", self.usun, QStyle.SP_TrashIcon),
+                                ("↑", lambda: self.przesun(-1), None),
+                                ("↓", lambda: self.przesun(1), None),
+                                ("Kreator…", self.kreator, QStyle.SP_FileDialogNewFolder)]:
+            b = btn(tekst, slot, ik)
+            if tekst in ("↑", "↓"):
+                b.setFixedWidth(30)
+                b.setToolTip("Przesuń zaznaczony wiersz w górę" if tekst == "↑" else "Przesuń zaznaczony wiersz w dół")
+            tb.addWidget(b)
+
+        # Przyciski generatora zależne od aktywnego typu tabeli
+        self.b_ri_menu = QPushButton("Generuj RI ▾")
+        self.b_ri_menu.setIcon(self.style().standardIcon(QStyle.SP_CommandLink))
+        m_ri = QMenu(self)
+        m_ri.addAction("Generuj 1-fazowe (RL1-PE, RL1-N, RN-PE)", lambda: self.generuj_ri_tryb("1F"))
+        m_ri.addAction("Generuj 3-fazowe (wszystkie pary przewodów)", lambda: self.generuj_ri_tryb("3F"))
+        m_ri.addSeparator()
+        m_ri.addAction("Ustawienia generatora RI…", self.ustawienia_gen_ri)
+        self.b_ri_menu.setMenu(m_ri)
+
+        self.b_swz_wyp = btn("Wypełnij Zsz…", self.wypelnij_swz_dialog, QStyle.SP_CommandLink)
         self.b_swz_wyp.setToolTip("Wypełnij wartości pomiarowe Zsz z odchyleniem (zaznaczone, cała tabela lub cały protokół)")
 
-        self.b_ogl_tak = btn("Wszystkie: Tak (Pozytywna)", self.ustaw_ogl_tak, QStyle.SP_DialogApplyButton)
+        self.b_ogl_tak = btn("Wszystkie: Tak", self.ustaw_ogl_tak, QStyle.SP_DialogApplyButton)
         self.b_ogl_tak.setToolTip("Ustaw wynik „Tak” dla zaznaczonych lub wszystkich punktów oględzin w tabeli")
-
-        for b_spec in (self.b_ri_1f, self.b_ri_3f, self.b_ri_ust, self.b_swz_wyp, self.b_ogl_tak):
-            tb.addWidget(b_spec)
 
         self.bg = QPushButton("Generuj wyniki ▾")
         self.bg.setIcon(self.style().standardIcon(QStyle.SP_CommandLink))
@@ -2127,19 +2144,25 @@ class PanelTabeli(QWidget):
         mg.addSeparator()
         mg.addAction("Przelicz / nadpisz wszystkie wyniki w tej tabeli", lambda: self.generuj_wyniki(False, True))
         self.bg.setMenu(mg)
-        tb.addWidget(self.bg)
+
+        for b_spec in (self.b_ri_menu, self.b_swz_wyp, self.b_ogl_tak, self.bg):
+            tb.addWidget(b_spec)
         tb.addStretch()
-        self.enter_w_dol = QCheckBox("Enter → następny wiersz"); self.enter_w_dol.setChecked(True)
-        tb.addWidget(self.enter_w_dol)
         lay.addLayout(tb)
+
         self.t = TabelaPomiarow(self)
+        self.t.verticalHeader().setVisible(False)
         self.t.setSelectionBehavior(QAbstractItemView.SelectItems)
         self.t.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed | QAbstractItemView.AnyKeyPressed)
         self.t.cellChanged.connect(self.zmiana_komorki)
         self.t.cellDoubleClicked.connect(self.dwuklik)
+        from PySide6.QtGui import QShortcut
+        sc_f2 = QShortcut(QKeySequence("F2"), self.t)
+        sc_f2.setContext(Qt.WidgetShortcut)
+        sc_f2.activated.connect(self.edytuj_grupe_klawiszem)
         lay.addWidget(self.t)
-        lay.addWidget(QLabel("Dwuklik na „Nazwa obwodu” lub „Typ” otwiera okno wyboru. Wynik zacznij po prostu pisać – Enter zapisze go "
-                             "i przejdzie niżej. Liczby można wpisywać z przecinkiem. Szare kolumny liczą się same, ocena „Nie” jest czerwona."))
+        lay.addWidget(QLabel("Dwuklik na grupę (np. „Łazienka”), „Nazwa obwodu” lub „Typ” otwiera okno wyboru (F2 – wpisanie nazwy grupy). "
+                             "Wynik zacznij po prostu pisać – Enter zapisze go i przejdzie niżej."))
         self.par_ed = {}
         self.blok = False
 
@@ -2151,9 +2174,7 @@ class PanelTabeli(QWidget):
         jest_ri = typ.startswith("RI-")
         jest_swz = (typ == "SWZ")
         jest_ogl = (typ == "OGL")
-        self.b_ri_1f.setVisible(jest_ri)
-        self.b_ri_3f.setVisible(jest_ri)
-        self.b_ri_ust.setVisible(jest_ri)
+        self.b_ri_menu.setVisible(jest_ri)
         self.b_swz_wyp.setVisible(jest_swz)
         self.b_ogl_tak.setVisible(jest_ogl)
         self.bg.setVisible(not (jest_ri or jest_swz or jest_ogl))
@@ -2211,8 +2232,10 @@ class PanelTabeli(QWidget):
         for i, r in enumerate(self.w["wiersze"]):
             if r["rodzaj"] == "G":
                 w_grupie = True
-                # cały wiersz grupy scalony w jedną szarą komórkę – bez pionowych linii
-                g = QTableWidgetItem("      " + r["dane"].get("nazwa", "")); g.setBackground(QColor("#E7E6E6"))
+                # cały wiersz grupy scalony w jedną szarą komórkę – nie wchodzi w edycję po kliknięciu
+                g = QTableWidgetItem("   " + r["dane"].get("nazwa", ""))
+                g.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+                g.setBackground(QColor("#E7E6E6"))
                 f = g.font(); f.setItalic(True); f.setBold(True); g.setFont(f)
                 self.t.setItem(i, 0, g)
                 for j in range(1, len(kol) + 1):
@@ -2265,11 +2288,28 @@ class PanelTabeli(QWidget):
         oblicz(self.w["typ"], self.w["params"], r["dane"])
         self.wypelnij(); self.ed.zmieniono()
 
-    def dwuklik(self, i, j):
-        if j == 0 or self.w is None:
+    def edytuj_grupe_klawiszem(self):
+        i = self.wiersz_akt()
+        if self.w is None or i < 0 or i >= len(self.w["wiersze"]):
             return
         r = self.w["wiersze"][i]
         if r["rodzaj"] == "G":
+            t, ok = QInputDialog.getText(self, "Nazwa grupy", "Nazwa grupy (np. Łazienka):", text=r["dane"].get("nazwa", ""))
+            if ok and t.strip():
+                r["dane"]["nazwa"] = t.strip()
+                self.wypelnij(); self.ed.zmieniono()
+
+    def dwuklik(self, i, j):
+        if self.w is None:
+            return
+        r = self.w["wiersze"][i]
+        if r["rodzaj"] == "G":
+            d = OknoObwodow(self, self.ed.db, "GRUPA")
+            if d.exec() and d.wybrane():
+                r["dane"]["nazwa"] = d.wybrane()[0]
+                self.wypelnij(); self.ed.zmieniono()
+            return
+        if j == 0:
             return
         k, h, rodz = TYPY[self.w["typ"]]["kol"][j - 1]
         db = self.ed.db
@@ -2858,7 +2898,7 @@ class DrzewoProtokolu(QTreeWidget):
         super().__init__()
         self.ed = ed
         self.setHeaderHidden(True)
-        self.setMinimumWidth(380)
+        self.setMinimumWidth(180)
         self.setDragDropMode(QAbstractItemView.InternalMove)
         self.setDefaultDropAction(Qt.MoveAction)
         self.setDropIndicatorShown(True)
@@ -2949,41 +2989,49 @@ class EdycjaProtokolu(QWidget):
         self.bdod.setMenu(m)
         tb.addWidget(self.bdod)
 
-        self.b_zmien_nazwe = btn("Zmień nazwę", self.zmien_nazwe)
-        self.b_duplikuj = btn("Duplikuj", self.duplikuj_wezel)
-        self.b_usun = btn("Usuń element", self.usun_wezel, QStyle.SP_TrashIcon)
-        self.b_gora = btn("W górę", lambda: self.przesun(-1), QStyle.SP_ArrowUp)
-        self.b_dol = btn("W dół", lambda: self.przesun(1), QStyle.SP_ArrowDown)
-        self.b_przenies = btn("Przenieś do…", self.przenies_do)
-        for b_ctx in (self.b_zmien_nazwe, self.b_duplikuj, self.b_usun, self.b_gora, self.b_dol, self.b_przenies):
-            tb.addWidget(b_ctx)
-
-        self.b_sortuj = QPushButton("Sortuj ▾"); ms = QMenu(self)
-        ms.addAction("Pomieszczenia wg nazwy (1, 2, … 10)", self.sortuj_pomieszczenia)
-        ms.addAction("Pomiary w każdym pomieszczeniu wg rodzaju (SWZ, RI…)", self.sortuj_pomiary)
-        self.b_sortuj.setMenu(ms); tb.addWidget(self.b_sortuj)
-
-        self.b_generuj = QPushButton("Generuj wyniki ▾")
-        self.b_generuj.setIcon(self.style().standardIcon(QStyle.SP_CommandLink))
-        mg_all = QMenu(self)
-        mg_all.addAction("Kreator zbiorczy (RI, SWZ, OGL – cały obiekt)…", self.otworz_kreator_zbiorczy)
-        mg_all.addSeparator()
-        mg_all.addAction("Ustawienia generatora RI…", lambda: DialogUstawieniaGeneratoraRI(self).exec())
-        mg_all.addAction("Wypełnij wszystkie SWZ (Zsz)…", self.wypelnij_swz_zbiorczo)
-        mg_all.addAction("Ustaw wszystkie Oględziny (OGL) na „Tak”", self.ustaw_wszystkie_ogl_tak)
-        mg_all.addSeparator()
-        mg_all.addAction("Uzupełnij puste wyniki we wszystkich tabelach", lambda: self.generuj_wszystkie_wyniki(False))
-        mg_all.addAction("Nadpisz wyniki we wszystkich tabelach", lambda: self.generuj_wszystkie_wyniki(True))
-        self.b_generuj.setMenu(mg_all)
-        tb.addWidget(self.b_generuj)
-
         tb.addWidget(btn("Opcje wydruku…", self.opcje_wydruku))
         tb.addWidget(btn("Podgląd wydruku", self.podglad, QStyle.SP_FileDialogContentsView))
         tb.addStretch()
         tb.addWidget(btn("Zamknij", self.zamknij, QStyle.SP_DialogCloseButton))
         lay.addLayout(tb)
 
-        sp = QSplitter(Qt.Horizontal)
+        self.sp = QSplitter(Qt.Horizontal)
+        self.sp.setChildrenCollapsible(False)
+        self.sp.setHandleWidth(6)
+
+        # Lewy panel: mały pasek akcji drzewa + samo drzewo struktury
+        lewy_panel = QWidget()
+        lewy_lay = QVBoxLayout(lewy_panel)
+        lewy_lay.setContentsMargins(0, 0, 0, 0)
+        lewy_lay.setSpacing(3)
+
+        tb_drzewo = QHBoxLayout()
+        tb_drzewo.setSpacing(2)
+        self.b_zmien_nazwe = btn("Nazwa", self.zmien_nazwe)
+        self.b_zmien_nazwe.setToolTip("Zmień nazwę pomieszczenia (F2)")
+        self.b_duplikuj = btn("Duplikuj", self.duplikuj_wezel)
+        self.b_duplikuj.setToolTip("Duplikuj zaznaczony element drzewa (Ctrl+D)")
+        self.b_przenies = btn("Przenieś…", self.przenies_do)
+        self.b_przenies.setToolTip("Przenieś zaznaczone tabele do innego pomieszczenia")
+        self.b_gora = btn("↑", lambda: self.przesun(-1))
+        self.b_gora.setFixedWidth(26)
+        self.b_gora.setToolTip("Przesuń element w górę (Ctrl+↑)")
+        self.b_dol = btn("↓", lambda: self.przesun(1))
+        self.b_dol.setFixedWidth(26)
+        self.b_dol.setToolTip("Przesuń element w dół (Ctrl+↓)")
+        self.b_usun = btn("Usuń", self.usun_wezel)
+        self.b_usun.setToolTip("Usuń zaznaczony element drzewa (Delete)")
+        self.b_sortuj = QPushButton("Sortuj ▾")
+        ms = QMenu(self)
+        ms.addAction("Pomieszczenia wg nazwy (1, 2, … 10)", self.sortuj_pomieszczenia)
+        ms.addAction("Pomiary w każdym pomieszczeniu wg rodzaju (SWZ, RI…)", self.sortuj_pomiary)
+        self.b_sortuj.setMenu(ms)
+
+        for b_ctx in (self.b_zmien_nazwe, self.b_duplikuj, self.b_przenies, self.b_gora, self.b_dol, self.b_usun, self.b_sortuj):
+            tb_drzewo.addWidget(b_ctx)
+        tb_drzewo.addStretch()
+        lewy_lay.addLayout(tb_drzewo)
+
         self.drzewo = DrzewoProtokolu(self)
         self.drzewo.currentItemChanged.connect(self.wybor_wezla)
         self.drzewo.itemSelectionChanged.connect(self.aktualizuj_pasek_narzedzi)
@@ -3001,7 +3049,8 @@ class EdycjaProtokolu(QWidget):
             ("Delete", self.usun_wezel),
         ]:
             sc = QShortcut(QKeySequence(klaw), self.drzewo); sc.setContext(Qt.WidgetShortcut); sc.activated.connect(f)
-        sp.addWidget(self.drzewo)
+        lewy_lay.addWidget(self.drzewo)
+        self.sp.addWidget(lewy_panel)
         self.stos = QStackedWidget()
         self.p_nag = PanelNaglowek(self); self.p_pom = PanelPomieszczenie(self); self.p_tab = PanelTabeli(self)
         self.p_uw = PanelUwagi(self); self.p_dok = PanelDokumenty(self)
@@ -3033,11 +3082,16 @@ class EdycjaProtokolu(QWidget):
         lw.addStretch()
         for w in (self.p_nag, self.p_wyn, self.p_pom, self.p_tab, self.p_uw, self.p_dok):
             self.stos.addWidget(w)
-        sp.addWidget(self.stos)
-        sp.setStretchFactor(0, 0)
-        sp.setStretchFactor(1, 1)
-        sp.setSizes([460, 1000])
-        lay.addWidget(sp)
+        self.sp.addWidget(self.stos)
+        self.sp.setStretchFactor(0, 0)
+        self.sp.setStretchFactor(1, 1)
+        ust_sp = wczytaj_ustawienia().get("splitter_edytor")
+        if isinstance(ust_sp, list) and len(ust_sp) == 2 and all(isinstance(x, int) and x > 50 for x in ust_sp):
+            self.sp.setSizes(ust_sp)
+        else:
+            self.sp.setSizes([380, 1050])
+        self.sp.splitterMoved.connect(self._zapisz_szerokosc_drzewa)
+        lay.addWidget(self.sp)
         p = db.q1("SELECT * FROM protokoly WHERE id=?", (pid,))
         self.p_nag.laduj(p); self.p_uw.laduj(p); self.p_dok.laduj(pid)
         self.korzen = wczytaj_drzewo(db, pid)
@@ -3112,13 +3166,25 @@ class EdycjaProtokolu(QWidget):
         k = it.data(0, Qt.UserRole)
         return self.mapa.get(k[1]) if k and k[0] == "W" else None
 
+    def _zapisz_szerokosc_drzewa(self, *_):
+        sizes = self.sp.sizes()
+        if len(sizes) == 2 and sizes[0] > 50 and sizes[1] > 50:
+            u = wczytaj_ustawienia()
+            u["splitter_edytor"] = sizes
+            zapisz_ustawienia(u)
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        ust_sp = wczytaj_ustawienia().get("splitter_edytor")
+        if isinstance(ust_sp, list) and len(ust_sp) == 2 and all(isinstance(x, int) and x > 50 for x in ust_sp):
+            QTimer.singleShot(0, lambda s=ust_sp: self.sp.setSizes(s))
+
     def aktualizuj_pasek_narzedzi(self):
-        """Pokazuje na górnym pasku tylko przyciski pasujące do zaznaczonego elementu w drzewie."""
+        """Pokazuje na pasku drzewa tylko przyciski przypisane do aktualnie zaznaczonego elementu i ukrywa pozostałe."""
         ws = self.wybrane()
         ma_wybor = len(ws) > 0
         tylko_jeden_obiekt = (len(ws) == 1 and ws[0]["typ"] == "OBIEKT")
         tylko_tabele = (ma_wybor and all(w["typ"] != "OBIEKT" for w in ws))
-        ma_tabele_w_protokole = len(self.wszystkie_tabele()) > 0
         ma_elementy_do_sortowania = len(self.korzen) > 0
 
         self.b_zmien_nazwe.setVisible(tylko_jeden_obiekt)
@@ -3128,7 +3194,6 @@ class EdycjaProtokolu(QWidget):
         self.b_dol.setVisible(ma_wybor)
         self.b_przenies.setVisible(tylko_tabele)
         self.b_sortuj.setVisible(ma_elementy_do_sortowania)
-        self.b_generuj.setVisible(ma_tabele_w_protokole)
 
     def wybor_wezla(self, it, _prev=None):
         self.odswiez_etykiety()
