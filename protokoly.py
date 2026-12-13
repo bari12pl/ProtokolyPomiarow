@@ -1,0 +1,2233 @@
+# -*- coding: utf-8 -*-
+"""Protokoły Pomiarów – program do protokołów z pomiarów elektrycznych (wzorowany na PROTON+)."""
+import os, sys, json, sqlite3, shutil, datetime, html, re, urllib.request, webbrowser
+
+from PySide6.QtCore import Qt, QDate, QSize, QMarginsF
+from PySide6.QtGui import (QAction, QColor, QBrush, QFont, QTextDocument, QPageLayout, QPageSize, QKeySequence,
+                           QGuiApplication, QIcon)
+from PySide6.QtWidgets import (
+    QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QFormLayout, QSplitter,
+    QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView, QPushButton, QToolButton, QLabel, QLineEdit,
+    QComboBox, QDateEdit, QTextEdit, QPlainTextEdit, QTreeWidget, QTreeWidgetItem, QStackedWidget, QDialog,
+    QDialogButtonBox, QMessageBox, QTabWidget, QMenu, QListWidget, QListWidgetItem, QGroupBox, QFileDialog,
+    QInputDialog, QDoubleSpinBox, QSpinBox, QCheckBox, QStyle, QToolBar, QSizePolicy, QFrame)
+from PySide6.QtPrintSupport import QPrinter, QPrintPreviewDialog
+
+WERSJA = "1.0"
+REPO = "bari12pl/ProtokolyPomiarow"
+APP = "Protokoły Pomiarów"
+
+# ============================================================ USTAWIENIA / BAZA
+def katalog_ustawien():
+    d = os.path.join(os.environ.get("APPDATA", os.path.expanduser("~")), "ProtokolyPomiarow")
+    os.makedirs(d, exist_ok=True)
+    return d
+
+def plik_ustawien():
+    return os.path.join(katalog_ustawien(), "ustawienia.json")
+
+def wczytaj_ustawienia():
+    try:
+        with open(plik_ustawien(), encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+def zapisz_ustawienia(u):
+    with open(plik_ustawien(), "w", encoding="utf-8") as f:
+        json.dump(u, f, ensure_ascii=False, indent=1)
+
+def domyslna_baza():
+    dok = os.path.join(os.path.expanduser("~"), "Documents")
+    if not os.path.isdir(dok):
+        dok = os.path.expanduser("~")
+    d = os.path.join(dok, "ProtokolyPomiarow")
+    os.makedirs(d, exist_ok=True)
+    return os.path.join(d, "protokoly.db")
+
+SCHEMAT = """
+CREATE TABLE IF NOT EXISTS zleceniodawcy(id INTEGER PRIMARY KEY, nazwa TEXT, ulica TEXT, kod TEXT, poczta TEXT,
+    telefon TEXT, email TEXT, nip TEXT);
+CREATE TABLE IF NOT EXISTS obiekty(id INTEGER PRIMARY KEY, zlec_id INTEGER, nazwa TEXT, lokalizacja TEXT, uwagi TEXT);
+CREATE TABLE IF NOT EXISTS zabezpieczenia(id INTEGER PRIMARY KEY, rodzaj TEXT, nazwa TEXT, producent TEXT, charakterystyka TEXT);
+CREATE TABLE IF NOT EXISTS zab_ia(zab_id INTEGER, i_n REAL, ta REAL, ia REAL);
+CREATE TABLE IF NOT EXISTS mierniki(id INTEGER PRIMARY KEY, typ TEXT, nazwa TEXT, numer TEXT, wazny_do TEXT, aktywny INTEGER DEFAULT 1);
+CREATE TABLE IF NOT EXISTS wykonawcy(id INTEGER PRIMARY KEY, nazwisko TEXT, funkcja TEXT, swiad_e TEXT, swiad_d TEXT, aktywny INTEGER DEFAULT 1);
+CREATE TABLE IF NOT EXISTS obwody(id INTEGER PRIMARY KEY, nazwa TEXT, ulubione INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS orzeczenia(id INTEGER PRIMARY KEY, tekst TEXT);
+CREATE TABLE IF NOT EXISTS rodzaje(id INTEGER PRIMARY KEY, nazwa TEXT);
+CREATE TABLE IF NOT EXISTS szablony(id INTEGER PRIMARY KEY, tytul TEXT, tresc TEXT);
+CREATE TABLE IF NOT EXISTS protokoly(id INTEGER PRIMARY KEY, numer TEXT, nr INTEGER, rok INTEGER, data_prot TEXT, data_bad TEXT,
+    rodzaj TEXT, zlec_id INTEGER, zlec_nazwa TEXT, zlec_adres TEXT, obiekt_id INTEGER, obiekt_nazwa TEXT, lokalizacja TEXT,
+    orzeczenie TEXT, uwagi TEXT, nastepne TEXT, status TEXT DEFAULT 'Normalny', utworzyl TEXT, zmieniono TEXT);
+CREATE TABLE IF NOT EXISTS prot_mierniki(prot_id INTEGER, miernik_id INTEGER, poz INTEGER);
+CREATE TABLE IF NOT EXISTS prot_wykonawcy(prot_id INTEGER, wykonawca_id INTEGER, poz INTEGER);
+CREATE TABLE IF NOT EXISTS prot_dokumenty(id INTEGER PRIMARY KEY, prot_id INTEGER, tytul TEXT, tresc TEXT, poz INTEGER);
+CREATE TABLE IF NOT EXISTS wezly(id INTEGER PRIMARY KEY, prot_id INTEGER, parent_id INTEGER, typ TEXT, nazwa TEXT,
+    rodzaj TEXT, poz INTEGER, params TEXT);
+CREATE TABLE IF NOT EXISTS wiersze(id INTEGER PRIMARY KEY, wezel_id INTEGER, poz INTEGER, rodzaj TEXT, dane TEXT);
+CREATE TABLE IF NOT EXISTS zest_pozycje(id INTEGER PRIMARY KEY, nazwa TEXT, tryb TEXT, ilosc REAL, cena REAL, poz INTEGER);
+CREATE TABLE IF NOT EXISTS meta(klucz TEXT PRIMARY KEY, wartosc TEXT);
+"""
+
+AKTY = """Akty prawne i dokumenty normalizacyjne
+
+- Ustawa z dnia 07.07.1994 r. Prawo budowlane z późniejszymi zmianami
+- Ustawa z dnia 10.04.1997 r. Prawo energetyczne z późniejszymi zmianami
+- Rozporządzenie Ministra Infrastruktury z dnia 12 kwietnia 2002 r. w sprawie warunków technicznych, jakim powinny odpowiadać budynki i ich usytuowanie
+- Rozporządzenie Ministra Klimatu i Środowiska z dnia 1 lipca 2022 r. w sprawie szczegółowych zasad stwierdzania posiadania kwalifikacji przez osoby zajmujące się eksploatacją urządzeń, instalacji i sieci
+- PN-HD 60364 – Instalacje elektryczne niskiego napięcia (norma wieloarkuszowa)
+- PN-HD 60364-6:2016-07 Instalacje elektryczne niskiego napięcia – Część 6: Sprawdzanie
+- PN-HD 60364-4-41:2017-09 Ochrona dla zapewnienia bezpieczeństwa – Ochrona przed porażeniem elektrycznym
+- PN-EN 61557 – Sprzęt do badania, pomiarów lub monitorowania środków ochrony (norma wieloarkuszowa)
+- PN-EN 62305 – Ochrona odgromowa (norma wieloarkuszowa)
+
+(Sprawdź aktualność wydań i uzupełnij według potrzeb – Kartoteki → Szablony.)"""
+
+
+class Baza:
+    def __init__(self, sciezka):
+        self.sciezka = sciezka
+        nowa = not os.path.exists(sciezka)
+        self.c = sqlite3.connect(sciezka)
+        self.c.row_factory = sqlite3.Row
+        self.c.executescript(SCHEMAT)
+        if nowa or not self.q1("SELECT 1 FROM rodzaje LIMIT 1"):
+            self.dane_startowe()
+        self.c.commit()
+
+    def q(self, sql, a=()):
+        return self.c.execute(sql, a).fetchall()
+
+    def q1(self, sql, a=()):
+        return self.c.execute(sql, a).fetchone()
+
+    def x(self, sql, a=()):
+        cur = self.c.execute(sql, a)
+        self.c.commit()
+        return cur.lastrowid
+
+    def dane_startowe(self):
+        for r in ["z badań okresowych", "z badań odbiorczych", "z badań po remoncie"]:
+            self.c.execute("INSERT INTO rodzaje(nazwa) VALUES(?)", (r,))
+        for o in ["Łazienka", "Kuchnia", "Pokój 1", "Pokój 2", "Pokój 3", "Przedpokój", "Pomieszczenie gospodarcze",
+                  "Oświetlenie", "Oświetlenie zewnętrzne", "Gniazda", "Gniazdo 01", "Gniazdo 02", "Gniazdo 03",
+                  "Gniazdo 04", "Piwnica oświetlenie", "Strych oświetlenie", "Złącze kontrolne 01", "Złącze kontrolne 02"]:
+            self.c.execute("INSERT INTO obwody(nazwa) VALUES(?)", (o,))
+        for t in ["W myśl obowiązujących przepisów badana instalacja nadaje się do eksploatacji.",
+                  "W myśl obowiązujących przepisów badana instalacja nadaje się do eksploatacji po usunięciu usterek.",
+                  "W myśl obowiązujących przepisów badana instalacja nadaje się do eksploatacji po usunięciu usterek. "
+                  "Jednocześnie zaznacza się, że pomiarów dokonano w miejscach wskazanych przez lokatora.",
+                  "Badana instalacja nie nadaje się do eksploatacji.",
+                  "Instalacja aluminiowa. Zalecana wymiana.",
+                  "Instalacja aluminiowa przegrzana. Zalecona wymiana."]:
+            self.c.execute("INSERT INTO orzeczenia(tekst) VALUES(?)", (t,))
+        for n in ["Grzegorz Warecki", "Waldemar Kawaler", "Kamil Roszak"]:
+            self.c.execute("INSERT INTO wykonawcy(nazwisko) VALUES(?)", (n,))
+        for t, n, s in [("Miernik impedancji pętli zwarcia", "Sonel MZC-304", "E11310"),
+                        ("Miernik rezystancji izolacji", "Sonel MIC-5000", "461130"),
+                        ("Miernik wielofunkcyjny", "Sonel MPI-525", "A93475"),
+                        ("Miernik rezystancji uziemienia", "Sonel MRU-10", "E60917")]:
+            self.c.execute("INSERT INTO mierniki(typ,nazwa,numer) VALUES(?,?,?)", (t, n, s))
+        for n, p, ch in [("S301B", "Legrand", "B"), ("S301C", "Legrand", "C"), ("S201-B", "ABB", "B"),
+                         ("S201-C", "ABB", "C"), ("S202-B", "ABB", "B"), ("S202-C", "ABB", "C"), ("S203-B", "ABB", "B"),
+                         ("S203-C", "ABB", "C"), ("S203M-B", "ABB", "B"), ("5SL-B", "Siemens", "B"),
+                         ("5SL-C", "Siemens", "C"), ("BM6-B", "Schrack", "B"), ("BM6-C", "Schrack", "C")]:
+            zid = self.c.execute("INSERT INTO zabezpieczenia(rodzaj,nazwa,producent,charakterystyka) VALUES('N',?,?,?)",
+                                 (n, p, ch)).lastrowid
+            self.ustaw_charakterystyke(zid, ch, commit=False)
+        for n, p in [("P304 40-30-AC", "Legrand"), ("F202 AC-25/0,03", "ABB"), ("BOFI-A", "Schrack")]:
+            self.c.execute("INSERT INTO zabezpieczenia(rodzaj,nazwa,producent) VALUES('R',?,?)", (n, p))
+        self.c.execute("INSERT INTO szablony(tytul,tresc) VALUES(?,?)", ("Akty prawne i dokumenty normalizacyjne", AKTY))
+        for i, (n, t, il, c) in enumerate([("Pomiary instalacji elektrycznej – pomieszczenia", "Pomieszczenia (każde raz)", 0, 0),
+                                           ("Koszt dojazdu", "Ilość ręczna", 1, 0),
+                                           ("Opracowanie wyników", "Ilość ręczna", 1, 0)]):
+            self.c.execute("INSERT INTO zest_pozycje(nazwa,tryb,ilosc,cena,poz) VALUES(?,?,?,?,?)", (n, t, il, c, i))
+
+    def ustaw_charakterystyke(self, zid, ch, commit=True):
+        mn = {"B": 5, "C": 10, "D": 20}.get(ch)
+        if not mn:
+            return
+        self.c.execute("DELETE FROM zab_ia WHERE zab_id=?", (zid,))
+        for i_n in IN_LISTA:
+            for ta in TA_LISTA:
+                self.c.execute("INSERT INTO zab_ia VALUES(?,?,?,?)", (zid, i_n, ta, mn * i_n))
+        if commit:
+            self.c.commit()
+
+    def ia(self, zab_nazwa, i_n, ta):
+        r = self.q1("""SELECT ia FROM zab_ia z JOIN zabezpieczenia b ON b.id=z.zab_id
+                       WHERE b.nazwa=? AND z.i_n=? AND z.ta=?""", (zab_nazwa, i_n, ta))
+        return r["ia"] if r else None
+
+    def nastepny_numer(self, rok):
+        r = self.q1("SELECT MAX(nr) m FROM protokoly WHERE rok=?", (rok,))
+        return (r["m"] or 0) + 1
+
+
+IN_LISTA = [6, 8, 10, 13, 16, 20, 25, 32, 40, 50, 63, 80, 100, 125]
+TA_LISTA = [0.1, 0.2, 0.4, 1, 4, 5]
+
+# ============================================================ DEFINICJE TABEL POMIARÓW
+def num(v):
+    if v is None:
+        return None
+    s = str(v).strip().replace(",", ".").replace(">", "").replace("<", "").strip()
+    if not s:
+        return None
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+def fmt(v, d=2):
+    if v is None or v == "":
+        return ""
+    if isinstance(v, (int, float)):
+        if abs(v - round(v)) < 1e-9 and d <= 2 and abs(v) >= 10:
+            return str(int(round(v)))
+        s = f"{v:.{d}f}".rstrip("0").rstrip(".") if d else str(int(round(v)))
+        return s.replace(".", ",")
+    return str(v)
+
+# typ kolumny: t=tekst, n=liczba, obw=nazwa obwodu (wybór), zab=zabezpieczenie nadprądowe (wybór), rcd=RCD (wybór),
+# l:<a|b|c>=lista, c=wyliczana
+TYPY = {
+    "SWZ": dict(
+        skrot="SWZ", tytul="Badanie skuteczności ochrony przeciwporażeniowej przez samoczynne wyłączenie zasilania",
+        params=[("ukl", "Układ sieci", ["TNS", "TNC", "TNCS", "TT", "IT"], "TNCS"), ("U0", "U0 [V]", None, "230"),
+                ("UL", "UL [V]", ["50", "25"], "50"), ("Wk", "Wk", None, "1")],
+        kol=[("nazwa", "Nazwa obwodu", "obw"), ("typ", "Typ zabezp.", "zab"), ("In", "In [A]", "n"), ("Ia", "Ia [A]", "n"),
+             ("ta", "ta [s]", "n"), ("Zsz", "Zsz [Ω]", "n"), ("Zs", "Zs [Ω]", "c"), ("ocena", "Ocena", "c"), ("uw", "Uwagi", "t")],
+        legenda="Lp – liczba porządkowa, Typ zabezp. – typ zastosowanego zabezpieczenia, In – prąd znamionowy zabezpieczenia, "
+                "Ia – prąd zapewniający samoczynne wyłączenie w wymaganym czasie, ta – maksymalny czas wyłączenia, "
+                "Zsz – zmierzona impedancja pętli zwarcia, Zs – dopuszczalna impedancja pętli zwarcia (Zs = U0 / (Wk·Ia)), "
+                "Ocena – ocena jest pozytywna, jeżeli zmierzona impedancja pętli zwarcia jest mniejsza lub równa wartości dopuszczalnej."),
+    "RI-TNS": dict(
+        skrot="RI-TNS", tytul="Badanie stanu rezystancji izolacji w obwodach instalacji elektrycznej TNS",
+        params=[("ukl", "Układ sieci", ["TNS", "TNC", "TNCS", "TT", "IT"], "TNS"), ("T", "T [°C]", None, "20"),
+                ("Up", "Uprób [V]", ["250", "500", "1000"], "500")],
+        kol=[("nazwa", "Nazwa obwodu", "obw")] + [(k, k + " [MΩ]", "n") for k in
+             ["RL1-L2", "RL2-L3", "RL3-L1", "RL1-PE", "RL2-PE", "RL3-PE", "RL1-N", "RL2-N", "RL3-N", "RN-PE"]] +
+            [("Rw", "Rw [MΩ]", "c"), ("ocena", "Ocena", "c"), ("uw", "Uwagi", "t")],
+        legenda="Lp – liczba porządkowa, RL1-L2 … RN-PE – zmierzone rezystancje izolacji między przewodami, "
+                "Rw – minimalna wymagana wartość rezystancji izolacji, Ocena – ocena jest pozytywna, jeżeli wszystkie "
+                "zmierzone wartości rezystancji izolacji są większe lub równe wartości wymaganej."),
+    "RCD": dict(
+        skrot="RCD", tytul="Badanie wyłączników różnicowoprądowych",
+        params=[("ukl", "Układ sieci", ["TNS", "TNC", "TNCS", "TT", "IT"], "TNCS"), ("UL", "UL [V]", ["50", "25"], "50")],
+        kol=[("nazwa", "Nazwa obwodu", "obw"), ("typ", "Typ wyłącznika", "rcd"), ("rodz", "Rodzaj", "l:AC|A|F|B|AC-S|A-S"),
+             ("In", "IΔn [mA]", "n"), ("IA", "IA [mA]", "n"), ("tA", "tA [ms]", "n"), ("tAd", "tA dop. [ms]", "c"),
+             ("ocena", "Ocena", "c"), ("uw", "Uwagi", "t")],
+        legenda="Lp – liczba porządkowa, IΔn – znamionowy prąd różnicowy, IA – zmierzony prąd zadziałania, "
+                "tA – zmierzony czas zadziałania, tA dop. – dopuszczalny czas zadziałania (300 ms, typ selektywny S: 500 ms), "
+                "Ocena – ocena jest pozytywna, jeżeli 0,5·IΔn ≤ IA ≤ IΔn oraz tA ≤ tA dop."),
+    "ODGR": dict(
+        skrot="ODGR", tytul="Badanie urządzeń piorunochronnych i uziomów",
+        params=[("kr", "kr", ["1,0", "1,1", "1,2", "1,3", "1,4", "1,6", "1,8", "2,0"], "1,0"),
+                ("pog", "Pogoda", ["Słonecznie", "Pochmurno", "Po opadach", "Mróz"], "Słonecznie")],
+        kol=[("nazwa", "Nazwa obwodu", "obw"), ("Ruz", "Ruz [Ω]", "n"), ("kr", "kr [-]", "c"), ("Ru", "Ru [Ω]", "c"),
+             ("ciag", "Ciągłość [Tak/Nie]", "l:Tak|Nie"), ("Rw", "Rw [Ω]", "n"), ("ocena", "Ocena", "c"), ("uw", "Uwagi", "t")],
+        legenda="Lp – liczba porządkowa, Ruz – zmierzona rezystancja uziemienia, kr – współczynnik sezonowych zmian "
+                "rezystywności gruntu, Ru – rezystancja uziemienia przeliczona z uwzględnieniem współczynnika kr, "
+                "Ciągłość – ciągłość przewodów, Rw – wymagana rezystancja uziemienia, Ocena – ocena jest pozytywna, jeżeli "
+                "wyznaczona rezystancja jest mniejsza lub równa wartości wymaganej i zachowana jest ciągłość."),
+    "UZIOM": dict(
+        skrot="UZIOM", tytul="Badanie rezystancji uziemienia",
+        params=[("kr", "kr", ["1,0", "1,1", "1,2", "1,3", "1,4", "1,6", "1,8", "2,0"], "1,0"),
+                ("pog", "Pogoda", ["Słonecznie", "Pochmurno", "Po opadach", "Mróz"], "Słonecznie")],
+        kol=[("nazwa", "Nazwa obwodu", "obw"), ("Ruz", "Ruz [Ω]", "n"), ("kr", "kr [-]", "c"), ("Ru", "Ru [Ω]", "c"),
+             ("Rw", "Rw [Ω]", "n"), ("ocena", "Ocena", "c"), ("uw", "Uwagi", "t")],
+        legenda="Lp – liczba porządkowa, Ruz – zmierzona rezystancja uziemienia, kr – współczynnik sezonowych zmian, "
+                "Ru = Ruz·kr, Rw – wymagana rezystancja uziemienia, Ocena – ocena jest pozytywna, jeżeli Ru ≤ Rw."),
+    "POCHR": dict(
+        skrot="POCHR", tytul="Sprawdzenie ciągłości przewodów ochronnych i połączeń wyrównawczych",
+        params=[],
+        kol=[("nazwa", "Nazwa obwodu / element", "obw"), ("R", "R [Ω]", "n"), ("Rd", "R dop. [Ω]", "n"),
+             ("ocena", "Ocena", "c"), ("uw", "Uwagi", "t")],
+        legenda="Lp – liczba porządkowa, R – zmierzona rezystancja, R dop. – wartość dopuszczalna, "
+                "Ocena – ocena jest pozytywna, jeżeli R ≤ R dop."),
+    "OGL": dict(
+        skrot="OGL", tytul="Oględziny instalacji elektrycznej",
+        params=[],
+        kol=[("nazwa", "Co sprawdzono", "obw"), ("wynik", "Wynik", "l:Tak|Nie"), ("ocena", "Ocena", "c"), ("uw", "Uwagi", "t")],
+        legenda="Ocena – „Tak” oznacza wynik pozytywny oględzin."),
+}
+KOLEJNOSC_TYPOW = ["SWZ", "RI-TNS", "RCD", "POCHR", "UZIOM", "ODGR", "OGL"]
+
+def oblicz(typ, params, d):
+    """Uzupełnia pola wyliczane w słowniku d (wiersz pomiaru)."""
+    p = params or {}
+    if typ == "SWZ":
+        ia, u0, wk = num(d.get("Ia")), num(p.get("U0")), num(p.get("Wk")) or 1
+        d["Zs"] = round(u0 / (ia * wk), 2) if ia and u0 else None
+        z = num(d.get("Zsz"))
+        d["ocena"] = "" if z is None or d["Zs"] is None else ("Tak" if z <= d["Zs"] else "Nie")
+    elif typ == "RI-TNS":
+        up = num(p.get("Up")) or 500
+        d["Rw"] = 0.5 if up <= 250 else 1.0
+        vals = [num(d.get(k)) for k in ["RL1-L2", "RL2-L3", "RL3-L1", "RL1-PE", "RL2-PE", "RL3-PE", "RL1-N", "RL2-N", "RL3-N", "RN-PE"]]
+        vals = [v for v in vals if v is not None]
+        d["ocena"] = "" if not vals else ("Tak" if min(vals) >= d["Rw"] else "Nie")
+    elif typ == "RCD":
+        r = str(d.get("rodz") or "")
+        d["tAd"] = 500 if "S" in r.upper() else 300
+        i_n, ia, ta = num(d.get("In")), num(d.get("IA")), num(d.get("tA"))
+        if i_n is None or (ia is None and ta is None):
+            d["ocena"] = ""
+        else:
+            ok = (ia is None or 0.5 * i_n <= ia <= i_n) and (ta is None or ta <= d["tAd"])
+            d["ocena"] = "Tak" if ok else "Nie"
+    elif typ in ("ODGR", "UZIOM"):
+        kr = num(p.get("kr")) or 1.0
+        d["kr"] = kr
+        ruz = num(d.get("Ruz"))
+        d["Ru"] = round(ruz * kr, 2) if ruz is not None else None
+        rw = num(d.get("Rw"))
+        if d["Ru"] is None or rw is None:
+            d["ocena"] = ""
+        else:
+            ok = d["Ru"] <= rw and (typ == "UZIOM" or d.get("ciag", "Tak") != "Nie")
+            d["ocena"] = "Tak" if ok else "Nie"
+    elif typ == "POCHR":
+        r, rd = num(d.get("R")), num(d.get("Rd"))
+        d["ocena"] = "" if r is None or rd is None else ("Tak" if r <= rd else "Nie")
+    elif typ == "OGL":
+        d["ocena"] = d.get("wynik") or ""
+    return d
+
+# ============================================================ POMOCNICZE WIDŻETY
+def q2s(qd):
+    return qd.toString("yyyy-MM-dd")
+
+def s2q(s):
+    d = QDate.fromString(s or "", "yyyy-MM-dd")
+    return d if d.isValid() else QDate.currentDate()
+
+def btn(tekst, slot=None, ikona=None):
+    b = QPushButton(tekst)
+    if ikona is not None:
+        b.setIcon(QApplication.style().standardIcon(ikona))
+    if slot:
+        b.clicked.connect(slot)
+    return b
+
+def pytaj(rodzic, tekst):
+    return QMessageBox.question(rodzic, APP, tekst) == QMessageBox.Yes
+
+
+class Wybor(QDialog):
+    """Okienko wyboru z listy z wyszukiwaniem (i opcjonalnym dodawaniem do kartoteki)."""
+    def __init__(self, rodzic, tytul, kolumny, wiersze, dodaj=None, wiele=False):
+        super().__init__(rodzic)
+        self.setWindowTitle(tytul)
+        self.resize(760, 520)
+        self.wiersze, self.dodaj = wiersze, dodaj
+        lay = QVBoxLayout(self)
+        self.szukaj = QLineEdit(); self.szukaj.setPlaceholderText("Szukaj…")
+        self.szukaj.textChanged.connect(self.filtruj)
+        lay.addWidget(self.szukaj)
+        self.t = QTableWidget(0, len(kolumny))
+        self.t.setHorizontalHeaderLabels(kolumny)
+        self.t.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.t.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.t.setSelectionMode(QAbstractItemView.ExtendedSelection if wiele else QAbstractItemView.SingleSelection)
+        self.t.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.t.doubleClicked.connect(self.accept)
+        lay.addWidget(self.t)
+        dol = QHBoxLayout()
+        if dodaj:
+            dol.addWidget(btn("Dodaj nowy…", self.nowy))
+        dol.addStretch()
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
+        dol.addWidget(bb)
+        lay.addLayout(dol)
+        self.wypelnij()
+        self.szukaj.setFocus()
+
+    def wypelnij(self):
+        self.t.setRowCount(len(self.wiersze))
+        for i, (klucz, wart) in enumerate(self.wiersze):
+            for j, v in enumerate(wart):
+                it = QTableWidgetItem("" if v is None else str(v))
+                it.setData(Qt.UserRole, klucz)
+                self.t.setItem(i, j, it)
+        if self.wiersze:
+            self.t.selectRow(0)
+
+    def filtruj(self, s):
+        s = s.lower()
+        for i in range(self.t.rowCount()):
+            txt = " ".join((self.t.item(i, j).text() if self.t.item(i, j) else "") for j in range(self.t.columnCount()))
+            self.t.setRowHidden(i, s not in txt.lower())
+
+    def nowy(self):
+        r = self.dodaj(self)
+        if r:
+            self.wiersze = r
+            self.wypelnij()
+            self.t.selectRow(len(self.wiersze) - 1)
+
+    def wybrane(self):
+        rows = sorted({i.row() for i in self.t.selectedIndexes()})
+        return [self.t.item(r, 0).data(Qt.UserRole) for r in rows if not self.t.isRowHidden(r)]
+
+
+class EdytorFormularza(QDialog):
+    """Prosty formularz pól (etykieta, klucz, rodzaj)."""
+    def __init__(self, rodzic, tytul, pola, wartosci=None):
+        super().__init__(rodzic)
+        self.setWindowTitle(tytul)
+        self.setMinimumWidth(520)
+        self.pola = pola
+        w = wartosci or {}
+        f = QFormLayout(self)
+        self.ed = {}
+        for etyk, klucz, rodz in pola:
+            if rodz == "txt":
+                e = QPlainTextEdit(w.get(klucz) or ""); e.setMinimumHeight(220)
+            elif rodz == "data":
+                e = QDateEdit(s2q(w.get(klucz))); e.setCalendarPopup(True); e.setDisplayFormat("yyyy-MM-dd")
+            elif isinstance(rodz, list):
+                e = QComboBox(); e.setEditable(True); e.addItems(rodz); e.setCurrentText(w.get(klucz) or "")
+            else:
+                e = QLineEdit(w.get(klucz) or "")
+            self.ed[klucz] = e
+            f.addRow(etyk, e)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
+        f.addRow(bb)
+
+    def wynik(self):
+        r = {}
+        for etyk, klucz, rodz in self.pola:
+            e = self.ed[klucz]
+            if isinstance(e, QPlainTextEdit):
+                r[klucz] = e.toPlainText()
+            elif isinstance(e, QDateEdit):
+                r[klucz] = q2s(e.date())
+            elif isinstance(e, QComboBox):
+                r[klucz] = e.currentText()
+            else:
+                r[klucz] = e.text().strip()
+        return r
+
+# ============================================================ KARTOTEKI
+KARTOTEKI = {
+    "mierniki": ("Mierniki", "mierniki", [("Typ", "typ", ["Miernik impedancji pętli zwarcia", "Miernik rezystancji izolacji",
+                 "Miernik wielofunkcyjny", "Miernik rezystancji uziemienia", "Miernik RCD", "Luksomierz"]),
+                 ("Nazwa miernika", "nazwa", "s"), ("Numer seryjny", "numer", "s"), ("Ważne wzorcowanie do", "wazny_do", "data")]),
+    "wykonawcy": ("Wykonawcy pomiarów", "wykonawcy", [("Imię i nazwisko", "nazwisko", "s"), ("Funkcja", "funkcja", "s"),
+                  ("Świadectwo E (eksploatacja)", "swiad_e", "s"), ("Świadectwo D (dozór)", "swiad_d", "s")]),
+    "obwody": ("Nazwy obwodów", "obwody", [("Nazwa obwodu", "nazwa", "s")]),
+    "orzeczenia": ("Orzeczenia", "orzeczenia", [("Orzeczenie", "tekst", "s")]),
+    "rodzaje": ("Rodzaje protokołów", "rodzaje", [("Rodzaj", "nazwa", "s")]),
+    "szablony": ("Szablony dokumentów", "szablony", [("Tytuł", "tytul", "s"), ("Treść", "tresc", "txt")]),
+}
+
+class OknoKartoteki(QDialog):
+    def __init__(self, rodzic, db, klucz):
+        super().__init__(rodzic)
+        self.db = db
+        self.tytul, self.tab, self.pola = KARTOTEKI[klucz]
+        self.setWindowTitle(self.tytul)
+        self.resize(900, 560)
+        lay = QVBoxLayout(self)
+        gora = QHBoxLayout()
+        gora.addWidget(btn("Dodaj", self.dodaj, QStyle.SP_FileIcon))
+        gora.addWidget(btn("Edytuj", self.edytuj, QStyle.SP_FileDialogDetailedView))
+        gora.addWidget(btn("Usuń", self.usun, QStyle.SP_TrashIcon))
+        gora.addStretch()
+        self.sz = QLineEdit(); self.sz.setPlaceholderText("Szukaj…"); self.sz.textChanged.connect(self.filtr)
+        gora.addWidget(self.sz)
+        lay.addLayout(gora)
+        widoczne = [p for p in self.pola if p[2] != "txt"]
+        self.widoczne = widoczne
+        self.t = QTableWidget(0, len(widoczne))
+        self.t.setHorizontalHeaderLabels([p[0] for p in widoczne])
+        self.t.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        self.t.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.t.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.t.doubleClicked.connect(self.edytuj)
+        lay.addWidget(self.t)
+        bb = QDialogButtonBox(QDialogButtonBox.Close); bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.odswiez()
+
+    def odswiez(self):
+        rows = self.db.q(f"SELECT * FROM {self.tab} ORDER BY " + self.widoczne[0][1] + " COLLATE NOCASE")
+        self.t.setRowCount(len(rows))
+        for i, r in enumerate(rows):
+            for j, p in enumerate(self.widoczne):
+                it = QTableWidgetItem(r[p[1]] or "")
+                it.setData(Qt.UserRole, r["id"])
+                self.t.setItem(i, j, it)
+        self.filtr(self.sz.text())
+
+    def filtr(self, s):
+        s = s.lower()
+        for i in range(self.t.rowCount()):
+            txt = " ".join(self.t.item(i, j).text() for j in range(self.t.columnCount()))
+            self.t.setRowHidden(i, s not in txt.lower())
+
+    def akt_id(self):
+        r = self.t.currentRow()
+        return self.t.item(r, 0).data(Qt.UserRole) if r >= 0 else None
+
+    def dodaj(self):
+        d = EdytorFormularza(self, "Dodaj – " + self.tytul, self.pola)
+        if d.exec():
+            w = d.wynik()
+            k = list(w)
+            self.db.x(f"INSERT INTO {self.tab}({','.join(k)}) VALUES({','.join('?' * len(k))})", [w[x] for x in k])
+            self.odswiez()
+
+    def edytuj(self):
+        i = self.akt_id()
+        if i is None:
+            return
+        r = dict(self.db.q1(f"SELECT * FROM {self.tab} WHERE id=?", (i,)))
+        d = EdytorFormularza(self, "Edycja – " + self.tytul, self.pola, r)
+        if d.exec():
+            w = d.wynik()
+            self.db.x(f"UPDATE {self.tab} SET {','.join(k + '=?' for k in w)} WHERE id=?", list(w.values()) + [i])
+            self.odswiez()
+
+    def usun(self):
+        i = self.akt_id()
+        if i is not None and pytaj(self, "Usunąć zaznaczoną pozycję z kartoteki?"):
+            self.db.x(f"DELETE FROM {self.tab} WHERE id=?", (i,))
+            self.odswiez()
+
+
+POLA_ZLEC = [("Nazwa", "nazwa", "s"), ("Ulica i nr", "ulica", "s"), ("Kod pocztowy", "kod", "s"), ("Poczta", "poczta", "s"),
+             ("Telefon", "telefon", "s"), ("E-mail", "email", "s"), ("NIP", "nip", "s")]
+POLA_OBIEKT = [("Nazwa obiektu", "nazwa", "s"), ("Lokalizacja (adres)", "lokalizacja", "s"), ("Uwagi", "uwagi", "s")]
+
+def adres_zlec(r):
+    if not r:
+        return ""
+    a = r["ulica"] or ""
+    b = " ".join(x for x in [r["kod"] or "", r["poczta"] or ""] if x)
+    return ", ".join(x for x in [a, b] if x)
+
+
+class OknoZleceniodawcy(QDialog):
+    """Zleceniodawcy (góra) i ich obiekty (dół). W trybie wyboru zwraca (zlec_id, obiekt_id)."""
+    def __init__(self, rodzic, db, wybor=False):
+        super().__init__(rodzic)
+        self.db, self.wybor_tryb = db, wybor
+        self.setWindowTitle("Zleceniodawcy i obiekty")
+        self.resize(1100, 700)
+        lay = QVBoxLayout(self)
+        sp = QSplitter(Qt.Vertical)
+        g = QWidget(); gl = QVBoxLayout(g); gl.setContentsMargins(0, 0, 0, 0)
+        h = QHBoxLayout()
+        h.addWidget(QLabel("<b>Zleceniodawcy</b>"))
+        h.addWidget(btn("Dodaj", self.dodaj_z, QStyle.SP_FileIcon)); h.addWidget(btn("Edytuj", self.edytuj_z))
+        h.addWidget(btn("Usuń", self.usun_z, QStyle.SP_TrashIcon)); h.addStretch()
+        self.sz = QLineEdit(); self.sz.setPlaceholderText("Szukaj zleceniodawcy…"); self.sz.textChanged.connect(self.odswiez_z)
+        h.addWidget(self.sz)
+        gl.addLayout(h)
+        self.tz = QTableWidget(0, 6)
+        self.tz.setHorizontalHeaderLabels(["Nazwa firmy", "Ulica", "Kod", "Poczta", "Telefon", "E-mail"])
+        self.tz.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.tz.setSelectionBehavior(QAbstractItemView.SelectRows); self.tz.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.tz.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.tz.itemSelectionChanged.connect(self.odswiez_o)
+        self.tz.doubleClicked.connect(self.edytuj_z)
+        gl.addWidget(self.tz)
+        sp.addWidget(g)
+        d = QWidget(); dl = QVBoxLayout(d); dl.setContentsMargins(0, 0, 0, 0)
+        h = QHBoxLayout()
+        h.addWidget(QLabel("<b>Obiekty wybranego zleceniodawcy</b>"))
+        h.addWidget(btn("Dodaj", self.dodaj_o, QStyle.SP_FileIcon)); h.addWidget(btn("Edytuj", self.edytuj_o))
+        h.addWidget(btn("Usuń", self.usun_o, QStyle.SP_TrashIcon)); h.addStretch()
+        dl.addLayout(h)
+        self.to = QTableWidget(0, 4)
+        self.to.setHorizontalHeaderLabels(["Nazwa obiektu", "Lokalizacja", "Ostatnie badanie", "Następne badanie"])
+        self.to.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+        self.to.setSelectionBehavior(QAbstractItemView.SelectRows); self.to.setSelectionMode(QAbstractItemView.SingleSelection)
+        self.to.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.to.doubleClicked.connect(self.accept if wybor else self.edytuj_o)
+        dl.addWidget(self.to)
+        sp.addWidget(d)
+        lay.addWidget(sp)
+        if wybor:
+            bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+            bb.button(QDialogButtonBox.Ok).setText("Wybierz")
+            bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
+            lay.addWidget(QLabel("Zaznacz zleceniodawcę i obiekt, potem „Wybierz”. Obiekt możesz pominąć."))
+        else:
+            bb = QDialogButtonBox(QDialogButtonBox.Close); bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.odswiez_z()
+
+    def zid(self):
+        r = self.tz.currentRow()
+        return self.tz.item(r, 0).data(Qt.UserRole) if r >= 0 and self.tz.item(r, 0) else None
+
+    def oid(self):
+        r = self.to.currentRow()
+        return self.to.item(r, 0).data(Qt.UserRole) if r >= 0 and self.to.item(r, 0) else None
+
+    def odswiez_z(self, *_):
+        s = "%" + self.sz.text() + "%"
+        rows = self.db.q("SELECT * FROM zleceniodawcy WHERE nazwa LIKE ? OR ulica LIKE ? ORDER BY nazwa COLLATE NOCASE", (s, s))
+        self.tz.setRowCount(len(rows))
+        for i, r in enumerate(rows):
+            for j, k in enumerate(["nazwa", "ulica", "kod", "poczta", "telefon", "email"]):
+                it = QTableWidgetItem(r[k] or ""); it.setData(Qt.UserRole, r["id"]); self.tz.setItem(i, j, it)
+        if rows:
+            self.tz.selectRow(0)
+        self.odswiez_o()
+
+    def odswiez_o(self):
+        z = self.zid()
+        rows = self.db.q("SELECT * FROM obiekty WHERE zlec_id=? ORDER BY nazwa COLLATE NOCASE", (z,)) if z else []
+        self.to.setRowCount(len(rows))
+        for i, r in enumerate(rows):
+            ost = self.db.q1("SELECT MAX(data_bad) d, MAX(nastepne) n FROM protokoly WHERE obiekt_id=?", (r["id"],))
+            for j, v in enumerate([r["nazwa"], r["lokalizacja"], ost["d"] or "", ost["n"] or ""]):
+                it = QTableWidgetItem(v or ""); it.setData(Qt.UserRole, r["id"]); self.to.setItem(i, j, it)
+
+    def dodaj_z(self):
+        d = EdytorFormularza(self, "Nowy zleceniodawca", POLA_ZLEC)
+        if d.exec():
+            w = d.wynik()
+            self.db.x("INSERT INTO zleceniodawcy(nazwa,ulica,kod,poczta,telefon,email,nip) VALUES(?,?,?,?,?,?,?)",
+                      [w[k] for k in ["nazwa", "ulica", "kod", "poczta", "telefon", "email", "nip"]])
+            self.sz.clear(); self.odswiez_z()
+
+    def edytuj_z(self):
+        z = self.zid()
+        if not z:
+            return
+        d = EdytorFormularza(self, "Edycja zleceniodawcy", POLA_ZLEC, dict(self.db.q1("SELECT * FROM zleceniodawcy WHERE id=?", (z,))))
+        if d.exec():
+            w = d.wynik()
+            self.db.x("UPDATE zleceniodawcy SET nazwa=?,ulica=?,kod=?,poczta=?,telefon=?,email=?,nip=? WHERE id=?",
+                      [w[k] for k in ["nazwa", "ulica", "kod", "poczta", "telefon", "email", "nip"]] + [z])
+            self.odswiez_z()
+
+    def usun_z(self):
+        z = self.zid()
+        if z and pytaj(self, "Usunąć zleceniodawcę razem z jego obiektami? (Protokoły zostają.)"):
+            self.db.x("DELETE FROM obiekty WHERE zlec_id=?", (z,)); self.db.x("DELETE FROM zleceniodawcy WHERE id=?", (z,))
+            self.odswiez_z()
+
+    def dodaj_o(self):
+        z = self.zid()
+        if not z:
+            QMessageBox.information(self, APP, "Najpierw zaznacz zleceniodawcę."); return
+        d = EdytorFormularza(self, "Nowy obiekt", POLA_OBIEKT)
+        if d.exec():
+            w = d.wynik()
+            if not w["lokalizacja"]:
+                w["lokalizacja"] = w["nazwa"]
+            self.db.x("INSERT INTO obiekty(zlec_id,nazwa,lokalizacja,uwagi) VALUES(?,?,?,?)", (z, w["nazwa"], w["lokalizacja"], w["uwagi"]))
+            self.odswiez_o(); self.to.selectRow(self.to.rowCount() - 1)
+
+    def edytuj_o(self):
+        o = self.oid()
+        if not o:
+            return
+        d = EdytorFormularza(self, "Edycja obiektu", POLA_OBIEKT, dict(self.db.q1("SELECT * FROM obiekty WHERE id=?", (o,))))
+        if d.exec():
+            w = d.wynik()
+            self.db.x("UPDATE obiekty SET nazwa=?,lokalizacja=?,uwagi=? WHERE id=?", (w["nazwa"], w["lokalizacja"], w["uwagi"], o))
+            self.odswiez_o()
+
+    def usun_o(self):
+        o = self.oid()
+        if o and pytaj(self, "Usunąć obiekt?"):
+            self.db.x("DELETE FROM obiekty WHERE id=?", (o,)); self.odswiez_o()
+
+
+class EdycjaZabezpieczenia(QDialog):
+    def __init__(self, rodzic, db, zid=None, rodzaj="N"):
+        super().__init__(rodzic)
+        self.db, self.zid, self.rodzaj = db, zid, rodzaj
+        self.setWindowTitle("Edycja zabezpieczenia")
+        self.resize(760, 560)
+        r = db.q1("SELECT * FROM zabezpieczenia WHERE id=?", (zid,)) if zid else None
+        lay = QVBoxLayout(self)
+        f = QFormLayout()
+        self.nazwa = QLineEdit(r["nazwa"] if r else ""); self.prod = QLineEdit(r["producent"] if r else "")
+        f.addRow("Nazwa zabezpieczenia", self.nazwa); f.addRow("Producent", self.prod)
+        lay.addLayout(f)
+        if rodzaj == "N":
+            h = QHBoxLayout()
+            h.addWidget(QLabel("Tabela prądów Ia [A] dla In (wiersze) i czasu ta (kolumny):"))
+            h.addStretch()
+            h.addWidget(QLabel("Ustaw typ charakterystyki:"))
+            self.ch = QComboBox(); self.ch.addItems(["", "B", "C", "D"])
+            if r and r["charakterystyka"]:
+                self.ch.setCurrentText(r["charakterystyka"])
+            self.ch.activated.connect(self.ustaw)
+            h.addWidget(self.ch)
+            lay.addLayout(h)
+            self.t = QTableWidget(len(IN_LISTA), len(TA_LISTA))
+            self.t.setHorizontalHeaderLabels([fmt(t) + " s" for t in TA_LISTA])
+            self.t.setVerticalHeaderLabels([f"In {i} A" for i in IN_LISTA])
+            mapa = {}
+            if zid:
+                for x in db.q("SELECT * FROM zab_ia WHERE zab_id=?", (zid,)):
+                    mapa[(x["i_n"], x["ta"])] = x["ia"]
+            for i, i_n in enumerate(IN_LISTA):
+                for j, ta in enumerate(TA_LISTA):
+                    v = mapa.get((float(i_n), float(ta)))
+                    self.t.setItem(i, j, QTableWidgetItem(fmt(v) if v is not None else ""))
+            lay.addWidget(self.t)
+            lay.addWidget(QLabel("Puste pole = brak tej wartości In / czasu dla tego zabezpieczenia. "
+                                 "Dla wkładek topikowych wpisz Ia z charakterystyki producenta."))
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.zapisz); bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+    def ustaw(self):
+        mn = {"B": 5, "C": 10, "D": 20}.get(self.ch.currentText())
+        if not mn:
+            return
+        for i, i_n in enumerate(IN_LISTA):
+            for j in range(len(TA_LISTA)):
+                self.t.item(i, j).setText(fmt(mn * i_n))
+
+    def zapisz(self):
+        if not self.nazwa.text().strip():
+            QMessageBox.warning(self, APP, "Wpisz nazwę zabezpieczenia."); return
+        ch = self.ch.currentText() if self.rodzaj == "N" else ""
+        if self.zid:
+            self.db.x("UPDATE zabezpieczenia SET nazwa=?,producent=?,charakterystyka=? WHERE id=?",
+                      (self.nazwa.text().strip(), self.prod.text().strip(), ch, self.zid))
+        else:
+            self.zid = self.db.x("INSERT INTO zabezpieczenia(rodzaj,nazwa,producent,charakterystyka) VALUES(?,?,?,?)",
+                                 (self.rodzaj, self.nazwa.text().strip(), self.prod.text().strip(), ch))
+        if self.rodzaj == "N":
+            self.db.c.execute("DELETE FROM zab_ia WHERE zab_id=?", (self.zid,))
+            for i, i_n in enumerate(IN_LISTA):
+                for j, ta in enumerate(TA_LISTA):
+                    v = num(self.t.item(i, j).text())
+                    if v is not None:
+                        self.db.c.execute("INSERT INTO zab_ia VALUES(?,?,?,?)", (self.zid, i_n, ta, v))
+            self.db.c.commit()
+        self.accept()
+
+
+class OknoZabezpieczen(QDialog):
+    """Kartoteka zabezpieczeń; w trybie wyboru dla SWZ zwraca (nazwa, In, ta, Ia)."""
+    def __init__(self, rodzic, db, wybor=None):
+        super().__init__(rodzic)
+        self.db, self.wybor = db, wybor  # wybor: None | 'N' | 'R'
+        self.setWindowTitle("Zabezpieczenia")
+        self.resize(1000, 600)
+        self.wynik = None
+        lay = QVBoxLayout(self)
+        self.tabs = QTabWidget()
+        self.tabele = {}
+        for rodz, nazwa in [("N", "Nadprądowe"), ("R", "Różnicowoprądowe")]:
+            w = QWidget(); wl = QHBoxLayout(w)
+            lewa = QVBoxLayout()
+            sz = QLineEdit(); sz.setPlaceholderText("Szukaj…")
+            t = QTableWidget(0, 2); t.setHorizontalHeaderLabels(["Nazwa zabezpieczenia", "Producent"])
+            t.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+            t.setSelectionBehavior(QAbstractItemView.SelectRows); t.setSelectionMode(QAbstractItemView.SingleSelection)
+            t.setEditTriggers(QAbstractItemView.NoEditTriggers)
+            sz.textChanged.connect(lambda s, t=t: [t.setRowHidden(i, s.lower() not in (t.item(i, 0).text() + " " + t.item(i, 1).text()).lower()) for i in range(t.rowCount())])
+            lewa.addWidget(sz); lewa.addWidget(t)
+            h = QHBoxLayout()
+            h.addWidget(btn("Dodaj", lambda _=0, r=rodz: self.dodaj(r), QStyle.SP_FileIcon))
+            h.addWidget(btn("Edytuj", lambda _=0, r=rodz: self.edytuj(r)))
+            h.addWidget(btn("Kopiuj", lambda _=0, r=rodz: self.kopiuj(r)))
+            h.addWidget(btn("Usuń", lambda _=0, r=rodz: self.usun(r), QStyle.SP_TrashIcon))
+            lewa.addLayout(h)
+            wl.addLayout(lewa, 3)
+            self.tabele[rodz] = t
+            if rodz == "N" and wybor == "N":
+                prawa = QVBoxLayout()
+                prawa.addWidget(QLabel("Prąd In [A]")); self.lin = QListWidget(); prawa.addWidget(self.lin)
+                prawa.addWidget(QLabel("Czas ta [s]")); self.lta = QListWidget(); prawa.addWidget(self.lta)
+                self.lia = QLabel("Ia = –"); prawa.addWidget(self.lia)
+                g = QGroupBox("Wartości ręczne"); gl = QFormLayout(g)
+                self.r_in = QLineEdit(); self.r_ia = QLineEdit(); self.r_ta = QLineEdit()
+                gl.addRow("In [A]", self.r_in); gl.addRow("Ia [A]", self.r_ia); gl.addRow("ta [s]", self.r_ta)
+                prawa.addWidget(g)
+                wl.addLayout(prawa, 1)
+                t.itemSelectionChanged.connect(self.zmiana_zab)
+                self.lin.currentRowChanged.connect(self.pokaz_ia); self.lta.currentRowChanged.connect(self.pokaz_ia)
+            t.doubleClicked.connect(self.accept if wybor == rodz else (lambda _=0, r=rodz: self.edytuj(r)))
+            self.tabs.addTab(w, nazwa)
+        lay.addWidget(self.tabs)
+        if wybor:
+            self.tabs.setCurrentIndex(0 if wybor == "N" else 1)
+            bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+            bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
+        else:
+            bb = QDialogButtonBox(QDialogButtonBox.Close); bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+        self.odswiez()
+
+    def odswiez(self):
+        for rodz, t in self.tabele.items():
+            rows = self.db.q("SELECT * FROM zabezpieczenia WHERE rodzaj=? ORDER BY nazwa COLLATE NOCASE", (rodz,))
+            t.setRowCount(len(rows))
+            for i, r in enumerate(rows):
+                for j, k in enumerate(["nazwa", "producent"]):
+                    it = QTableWidgetItem(r[k] or ""); it.setData(Qt.UserRole, r["id"]); t.setItem(i, j, it)
+
+    def akt(self, rodz):
+        t = self.tabele[rodz]; r = t.currentRow()
+        return t.item(r, 0).data(Qt.UserRole) if r >= 0 and t.item(r, 0) else None
+
+    def zmiana_zab(self):
+        z = self.akt("N")
+        self.lin.clear(); self.lta.clear()
+        if not z:
+            return
+        ins = sorted({x["i_n"] for x in self.db.q("SELECT i_n FROM zab_ia WHERE zab_id=?", (z,))})
+        tas = sorted({x["ta"] for x in self.db.q("SELECT ta FROM zab_ia WHERE zab_id=?", (z,))})
+        self.lin.addItems([fmt(i) for i in ins]); self.lta.addItems([fmt(t) for t in tas])
+        if 16.0 in ins:
+            self.lin.setCurrentRow(ins.index(16.0))
+        if 0.4 in tas:
+            self.lta.setCurrentRow(tas.index(0.4))
+
+    def wybrane_in_ta(self):
+        i = self.lin.currentItem(); t = self.lta.currentItem()
+        return (num(i.text()) if i else None, num(t.text()) if t else None)
+
+    def pokaz_ia(self):
+        z = self.akt("N")
+        i_n, ta = self.wybrane_in_ta()
+        if z and i_n is not None and ta is not None:
+            r = self.db.q1("SELECT ia FROM zab_ia WHERE zab_id=? AND i_n=? AND ta=?", (z, i_n, ta))
+            self.lia.setText("Ia = " + (fmt(r["ia"]) + " A" if r else "–"))
+
+    def accept(self):
+        if self.wybor == "N":
+            z = self.akt("N")
+            if num(self.r_in.text()) is not None and num(self.r_ia.text()) is not None:
+                nazwa = self.db.q1("SELECT nazwa FROM zabezpieczenia WHERE id=?", (z,))["nazwa"] if z else "—"
+                self.wynik = (nazwa, num(self.r_in.text()), num(self.r_ta.text()), num(self.r_ia.text()))
+            elif z:
+                i_n, ta = self.wybrane_in_ta()
+                r = self.db.q1("SELECT ia FROM zab_ia WHERE zab_id=? AND i_n=? AND ta=?", (z, i_n, ta))
+                self.wynik = (self.db.q1("SELECT nazwa FROM zabezpieczenia WHERE id=?", (z,))["nazwa"], i_n, ta, r["ia"] if r else None)
+            else:
+                return
+        elif self.wybor == "R":
+            z = self.akt("R")
+            if not z:
+                return
+            self.wynik = self.db.q1("SELECT nazwa FROM zabezpieczenia WHERE id=?", (z,))["nazwa"]
+        super().accept()
+
+    def dodaj(self, rodz):
+        if EdycjaZabezpieczenia(self, self.db, None, rodz).exec():
+            self.odswiez()
+
+    def edytuj(self, rodz):
+        z = self.akt(rodz)
+        if z and EdycjaZabezpieczenia(self, self.db, z, rodz).exec():
+            self.odswiez()
+
+    def kopiuj(self, rodz):
+        z = self.akt(rodz)
+        if not z:
+            return
+        r = self.db.q1("SELECT * FROM zabezpieczenia WHERE id=?", (z,))
+        nz = self.db.x("INSERT INTO zabezpieczenia(rodzaj,nazwa,producent,charakterystyka) VALUES(?,?,?,?)",
+                       (r["rodzaj"], r["nazwa"] + " (kopia)", r["producent"], r["charakterystyka"]))
+        self.db.x("INSERT INTO zab_ia SELECT ?,i_n,ta,ia FROM zab_ia WHERE zab_id=?", (nz, z))
+        self.odswiez()
+
+    def usun(self, rodz):
+        z = self.akt(rodz)
+        if z and pytaj(self, "Usunąć zabezpieczenie z kartoteki?"):
+            self.db.x("DELETE FROM zab_ia WHERE zab_id=?", (z,)); self.db.x("DELETE FROM zabezpieczenia WHERE id=?", (z,))
+            self.odswiez()
+
+# ============================================================ EDYCJA PROTOKOŁU
+class PanelNaglowek(QWidget):
+    def __init__(self, ed):
+        super().__init__()
+        self.ed, db = ed, ed.db
+        lay = QVBoxLayout(self)
+        g = QGroupBox("Identyfikacja"); gl = QGridLayout(g)
+        self.numer = QLineEdit(); self.numer.setMaximumWidth(140)
+        self.dprot = QDateEdit(); self.dprot.setCalendarPopup(True); self.dprot.setDisplayFormat("yyyy-MM-dd")
+        self.dbad = QDateEdit(); self.dbad.setCalendarPopup(True); self.dbad.setDisplayFormat("yyyy-MM-dd")
+        self.rodzaj = QComboBox(); self.rodzaj.setEditable(True)
+        self.rodzaj.addItems([r["nazwa"] for r in db.q("SELECT nazwa FROM rodzaje ORDER BY id")])
+        gl.addWidget(QLabel("Numer protokołu"), 0, 0); gl.addWidget(self.numer, 0, 1)
+        gl.addWidget(QLabel("Data protokołu"), 0, 2); gl.addWidget(self.dprot, 0, 3)
+        gl.addWidget(QLabel("Data badania"), 0, 4); gl.addWidget(self.dbad, 0, 5)
+        gl.addWidget(QLabel("Rodzaj protokołu"), 1, 0); gl.addWidget(self.rodzaj, 1, 1, 1, 5)
+        lay.addWidget(g)
+        g = QGroupBox("Zleceniodawca i obiekt"); gl = QGridLayout(g)
+        self.zn = QLineEdit(); self.za = QLineEdit(); self.on = QLineEdit(); self.ol = QLineEdit()
+        gl.addWidget(QLabel("Zleceniodawca – nazwa"), 0, 0); gl.addWidget(self.zn, 0, 1)
+        gl.addWidget(QLabel("Adres"), 1, 0); gl.addWidget(self.za, 1, 1)
+        gl.addWidget(QLabel("Obiekt – nazwa"), 2, 0); gl.addWidget(self.on, 2, 1)
+        gl.addWidget(QLabel("Lokalizacja"), 3, 0); gl.addWidget(self.ol, 3, 1)
+        b = btn("Wybierz z kartoteki…", self.wybierz_zlec); b.setMinimumHeight(60)
+        gl.addWidget(b, 0, 2, 4, 1)
+        lay.addWidget(g)
+        g = QGroupBox("Przyrządy pomiarowe"); gl = QVBoxLayout(g)
+        h = QHBoxLayout(); h.addWidget(btn("Dodaj wybrane…", self.dodaj_mierniki, QStyle.SP_FileIcon))
+        h.addWidget(btn("Usuń", self.usun_miernik, QStyle.SP_TrashIcon)); h.addStretch(); gl.addLayout(h)
+        self.tm = QTableWidget(0, 4); self.tm.setHorizontalHeaderLabels(["Typ", "Nazwa miernika", "Numer seryjny", "Wzorcowanie do"])
+        self.tm.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+        self.tm.setSelectionBehavior(QAbstractItemView.SelectRows); self.tm.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        gl.addWidget(self.tm)
+        lay.addWidget(g)
+        self.zid, self.oid = None, None
+        self.mierniki = []
+
+    def laduj(self, p):
+        self.numer.setText(p["numer"] or ""); self.dprot.setDate(s2q(p["data_prot"])); self.dbad.setDate(s2q(p["data_bad"]))
+        self.rodzaj.setCurrentText(p["rodzaj"] or ""); self.zn.setText(p["zlec_nazwa"] or ""); self.za.setText(p["zlec_adres"] or "")
+        self.on.setText(p["obiekt_nazwa"] or ""); self.ol.setText(p["lokalizacja"] or "")
+        self.zid, self.oid = p["zlec_id"], p["obiekt_id"]
+        self.mierniki = [r["miernik_id"] for r in self.ed.db.q("SELECT miernik_id FROM prot_mierniki WHERE prot_id=? ORDER BY poz", (p["id"],))]
+        self.pokaz_mierniki()
+
+    def pokaz_mierniki(self):
+        self.tm.setRowCount(0)
+        for mid in self.mierniki:
+            r = self.ed.db.q1("SELECT * FROM mierniki WHERE id=?", (mid,))
+            if not r:
+                continue
+            i = self.tm.rowCount(); self.tm.insertRow(i)
+            for j, k in enumerate(["typ", "nazwa", "numer", "wazny_do"]):
+                self.tm.setItem(i, j, QTableWidgetItem(r[k] or ""))
+
+    def wybierz_zlec(self):
+        d = OknoZleceniodawcy(self, self.ed.db, wybor=True)
+        if d.exec():
+            z, o = d.zid(), d.oid()
+            if z:
+                r = self.ed.db.q1("SELECT * FROM zleceniodawcy WHERE id=?", (z,))
+                self.zid = z; self.zn.setText(r["nazwa"] or ""); self.za.setText(adres_zlec(r))
+            if o:
+                r = self.ed.db.q1("SELECT * FROM obiekty WHERE id=?", (o,))
+                self.oid = o; self.on.setText(r["nazwa"] or ""); self.ol.setText(r["lokalizacja"] or "")
+            self.ed.zmieniono()
+
+    def dodaj_mierniki(self):
+        rows = self.ed.db.q("SELECT * FROM mierniki ORDER BY typ")
+        d = Wybor(self, "Mierniki", ["Typ", "Nazwa miernika", "Numer seryjny"],
+                  [(r["id"], (r["typ"], r["nazwa"], r["numer"])) for r in rows], wiele=True)
+        if d.exec():
+            for m in d.wybrane():
+                if m not in self.mierniki:
+                    self.mierniki.append(m)
+            self.pokaz_mierniki(); self.ed.zmieniono()
+
+    def usun_miernik(self):
+        r = self.tm.currentRow()
+        if r >= 0:
+            del self.mierniki[r]; self.pokaz_mierniki(); self.ed.zmieniono()
+
+    def zapisz(self, pid):
+        db = self.ed.db
+        db.c.execute("""UPDATE protokoly SET numer=?,data_prot=?,data_bad=?,rodzaj=?,zlec_id=?,zlec_nazwa=?,zlec_adres=?,
+                        obiekt_id=?,obiekt_nazwa=?,lokalizacja=? WHERE id=?""",
+                     (self.numer.text().strip(), q2s(self.dprot.date()), q2s(self.dbad.date()), self.rodzaj.currentText(),
+                      self.zid, self.zn.text(), self.za.text(), self.oid, self.on.text(), self.ol.text(), pid))
+        m = re.match(r"\s*(\d+)\s*/\s*(\d{4})", self.numer.text())
+        if m:
+            db.c.execute("UPDATE protokoly SET nr=?, rok=? WHERE id=?", (int(m.group(1)), int(m.group(2)), pid))
+        db.c.execute("DELETE FROM prot_mierniki WHERE prot_id=?", (pid,))
+        for i, mid in enumerate(self.mierniki):
+            db.c.execute("INSERT INTO prot_mierniki VALUES(?,?,?)", (pid, mid, i))
+
+
+class PanelPomieszczenie(QWidget):
+    def __init__(self, ed):
+        super().__init__()
+        self.ed = ed
+        lay = QFormLayout(self)
+        self.nazwa = QLineEdit(); self.rodz = QComboBox(); self.rodz.addItems(["Pomieszczenie", "Punkt"])
+        lay.addRow(QLabel("<b>Pomieszczenie / punkt</b>"))
+        lay.addRow("Nazwa", self.nazwa); lay.addRow("Typ", self.rodz)
+        lay.addRow(QLabel("Pod pomieszczeniem dodajesz tabele pomiarów przyciskiem „Dodaj wyniki”.\n"
+                          "W zestawieniu możesz liczyć pomieszczenia lub punkty – każde raz, bez względu na liczbę pomiarów."))
+        self.nazwa.textEdited.connect(self.zmiana); self.rodz.activated.connect(self.zmiana)
+        self.w = None
+
+    def laduj(self, w):
+        self.w = w
+        self.nazwa.setText(w["nazwa"]); self.rodz.setCurrentText(w.get("rodzaj") or "Pomieszczenie")
+
+    def zmiana(self, *_):
+        if self.w is not None:
+            self.w["nazwa"] = self.nazwa.text(); self.w["rodzaj"] = self.rodz.currentText()
+            self.ed.odswiez_etykiety(); self.ed.zmieniono()
+
+
+class PanelTabeli(QWidget):
+    def __init__(self, ed):
+        super().__init__()
+        self.ed = ed
+        self.w = None
+        lay = QVBoxLayout(self)
+        self.tytul = QLabel(); f = self.tytul.font(); f.setBold(True); f.setPointSize(f.pointSize() + 1); self.tytul.setFont(f)
+        lay.addWidget(self.tytul)
+        self.par_box = QHBoxLayout(); lay.addLayout(self.par_box)
+        tb = QHBoxLayout()
+        for tekst, slot, ik in [("Pomiar", self.dodaj_pomiar, QStyle.SP_FileIcon), ("Grupa", self.dodaj_grupe, QStyle.SP_DirIcon),
+                                ("Kopiuj wiersz", self.kopiuj, None), ("Usuń", self.usun, QStyle.SP_TrashIcon),
+                                ("W górę", lambda: self.przesun(-1), QStyle.SP_ArrowUp),
+                                ("W dół", lambda: self.przesun(1), QStyle.SP_ArrowDown)]:
+            tb.addWidget(btn(tekst, slot, ik))
+        tb.addStretch()
+        lay.addLayout(tb)
+        self.t = QTableWidget()
+        self.t.setSelectionBehavior(QAbstractItemView.SelectItems)
+        self.t.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed | QAbstractItemView.AnyKeyPressed)
+        self.t.cellChanged.connect(self.zmiana_komorki)
+        self.t.cellDoubleClicked.connect(self.dwuklik)
+        lay.addWidget(self.t)
+        lay.addWidget(QLabel("Dwuklik na „Nazwa obwodu” lub „Typ” otwiera okno wyboru. Liczby można wpisywać z przecinkiem. "
+                             "Szare kolumny liczą się same. Wiersz z oceną „Nie” jest czerwony."))
+        self.par_ed = {}
+        self.blok = False
+
+    def laduj(self, w):
+        self.w = w
+        d = TYPY[w["typ"]]
+        self.tytul.setText(f'{w["typ"]} – {d["tytul"]}')
+        while self.par_box.count():
+            it = self.par_box.takeAt(0)
+            if it.widget():
+                it.widget().deleteLater()
+        self.par_ed = {}
+        w.setdefault("params", {})
+        for k, etyk, opcje, dom in d["params"]:
+            self.par_box.addWidget(QLabel(etyk))
+            if opcje:
+                e = QComboBox(); e.setEditable(True); e.addItems(opcje)
+            else:
+                e = QComboBox(); e.setEditable(True)
+            e.setCurrentText(str(w["params"].get(k, dom)))
+            w["params"].setdefault(k, dom)
+            e.currentTextChanged.connect(lambda v, k=k: self.zmiana_param(k, v))
+            e.setMinimumWidth(80)
+            self.par_box.addWidget(e)
+            self.par_ed[k] = e
+        self.par_box.addStretch()
+        kol = d["kol"]
+        self.t.blockSignals(True)
+        self.t.clear()
+        self.t.setColumnCount(len(kol) + 1)
+        self.t.setHorizontalHeaderLabels(["Lp"] + [k[1] for k in kol])
+        self.t.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        self.t.setColumnWidth(0, 40); self.t.setColumnWidth(1, 220)
+        for j, k in enumerate(kol, 1):
+            if k[0] != "nazwa":
+                self.t.setColumnWidth(j, 140 if k[0] in ("typ", "uw") else 78)
+        self.t.blockSignals(False)
+        self.wypelnij()
+
+    def zmiana_param(self, k, v):
+        if self.w is None:
+            return
+        self.w["params"][k] = v
+        self.przelicz(); self.ed.zmieniono()
+
+    def przelicz(self):
+        for r in self.w["wiersze"]:
+            if r["rodzaj"] == "P":
+                oblicz(self.w["typ"], self.w["params"], r["dane"])
+        self.wypelnij()
+
+    def wypelnij(self):
+        d = TYPY[self.w["typ"]]; kol = d["kol"]
+        self.blok = True
+        self.t.setRowCount(len(self.w["wiersze"]))
+        lp = 0
+        for i, r in enumerate(self.w["wiersze"]):
+            if r["rodzaj"] == "G":
+                it = QTableWidgetItem(""); it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable); it.setBackground(QColor("#E7E6E6"))
+                self.t.setItem(i, 0, it)
+                g = QTableWidgetItem(r["dane"].get("nazwa", "")); g.setBackground(QColor("#E7E6E6"))
+                f = g.font(); f.setItalic(True); g.setFont(f)
+                self.t.setItem(i, 1, g)
+                for j in range(2, len(kol) + 1):
+                    x = QTableWidgetItem(""); x.setFlags(Qt.ItemIsEnabled); x.setBackground(QColor("#E7E6E6")); self.t.setItem(i, j, x)
+                continue
+            lp += 1
+            oblicz(self.w["typ"], self.w["params"], r["dane"])
+            nie = r["dane"].get("ocena") == "Nie"
+            it = QTableWidgetItem(str(lp)); it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable); self.t.setItem(i, 0, it)
+            for j, (k, h, rodz) in enumerate(kol, 1):
+                v = r["dane"].get(k)
+                x = QTableWidgetItem(fmt(v) if isinstance(v, (int, float)) else ("" if v is None else str(v)))
+                if rodz == "c" or rodz in ("zab", "rcd") and False:
+                    x.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable); x.setBackground(QColor("#F2F2F2"))
+                if rodz != "t" and k != "nazwa":
+                    x.setTextAlignment(Qt.AlignCenter)
+                if nie:
+                    x.setForeground(QBrush(QColor("#C00000")))
+                self.t.setItem(i, j, x)
+        self.blok = False
+
+    def zmiana_komorki(self, i, j):
+        if self.blok or self.w is None or j == 0:
+            return
+        r = self.w["wiersze"][i]
+        if r["rodzaj"] == "G":
+            if j == 1:
+                r["dane"]["nazwa"] = self.t.item(i, j).text()
+                self.ed.zmieniono()
+            return
+        k, h, rodz = TYPY[self.w["typ"]]["kol"][j - 1]
+        if rodz == "c":
+            return
+        tekst = self.t.item(i, j).text().strip()
+        if rodz.startswith("l:"):
+            opcje = rodz[2:].split("|")
+            dop = [o for o in opcje if o.lower() == tekst.lower()]
+            tekst = dop[0] if dop else tekst
+        r["dane"][k] = tekst
+        if self.w["typ"] == "SWZ" and k in ("In", "ta") and r["dane"].get("typ"):
+            ia = self.ed.db.ia(r["dane"]["typ"], num(r["dane"].get("In")), num(r["dane"].get("ta")))
+            if ia is not None:
+                r["dane"]["Ia"] = ia
+        oblicz(self.w["typ"], self.w["params"], r["dane"])
+        self.wypelnij(); self.ed.zmieniono()
+
+    def dwuklik(self, i, j):
+        if j == 0 or self.w is None:
+            return
+        r = self.w["wiersze"][i]
+        if r["rodzaj"] == "G":
+            return
+        k, h, rodz = TYPY[self.w["typ"]]["kol"][j - 1]
+        db = self.ed.db
+        if rodz == "obw":
+            def dodaj(okno):
+                t, ok = QInputDialog.getText(okno, "Nowa nazwa obwodu", "Nazwa:")
+                if ok and t.strip():
+                    db.x("INSERT INTO obwody(nazwa) VALUES(?)", (t.strip(),))
+                return [(x["nazwa"], (x["nazwa"],)) for x in db.q("SELECT nazwa FROM obwody ORDER BY nazwa COLLATE NOCASE")]
+            d = Wybor(self, "Nazwy badanych obwodów", ["Nazwa obwodu"],
+                      [(x["nazwa"], (x["nazwa"],)) for x in db.q("SELECT nazwa FROM obwody ORDER BY nazwa COLLATE NOCASE")], dodaj)
+            d.szukaj.setText("");
+            if d.exec() and d.wybrane():
+                r["dane"]["nazwa"] = d.wybrane()[0]
+                self.wypelnij(); self.ed.zmieniono()
+            return
+        if rodz == "zab":
+            d = OknoZabezpieczen(self, db, wybor="N")
+            if d.exec() and d.wynik:
+                nazwa, i_n, ta, ia = d.wynik
+                r["dane"].update({"typ": nazwa, "In": i_n, "ta": ta, "Ia": ia})
+                oblicz(self.w["typ"], self.w["params"], r["dane"]); self.wypelnij(); self.ed.zmieniono()
+            return
+        if rodz == "rcd":
+            d = OknoZabezpieczen(self, db, wybor="R")
+            if d.exec() and d.wynik:
+                r["dane"]["typ"] = d.wynik; self.wypelnij(); self.ed.zmieniono()
+            return
+        if rodz.startswith("l:"):
+            opcje = rodz[2:].split("|")
+            v, ok = QInputDialog.getItem(self, h, h, opcje, max(0, opcje.index(r["dane"].get(k))) if r["dane"].get(k) in opcje else 0, False)
+            if ok:
+                r["dane"][k] = v; oblicz(self.w["typ"], self.w["params"], r["dane"]); self.wypelnij(); self.ed.zmieniono()
+
+    def wiersz_akt(self):
+        return self.t.currentRow()
+
+    def nowy_wiersz(self, rodzaj):
+        d = {}
+        i = self.wiersz_akt()
+        # domyślne wartości z poprzedniego pomiaru (typ zabezpieczenia, In, ta…)
+        if rodzaj == "P":
+            prev = [r for r in self.w["wiersze"][: (i + 1 if i >= 0 else len(self.w["wiersze"]))] if r["rodzaj"] == "P"]
+            if prev:
+                for k in ("typ", "In", "Ia", "ta", "rodz", "Rd", "Rw", "ciag"):
+                    if k in prev[-1]["dane"]:
+                        d[k] = prev[-1]["dane"][k]
+        poz = i + 1 if i >= 0 else len(self.w["wiersze"])
+        self.w["wiersze"].insert(poz, {"rodzaj": rodzaj, "dane": d})
+        self.wypelnij(); self.t.setCurrentCell(poz, 1); self.ed.zmieniono()
+        return poz
+
+    def dodaj_pomiar(self):
+        poz = self.nowy_wiersz("P")
+        self.dwuklik(poz, 1)
+
+    def dodaj_grupe(self):
+        t, ok = QInputDialog.getText(self, "Grupa", "Nazwa grupy (np. Łazienka, Kuchnia):")
+        if ok:
+            poz = self.nowy_wiersz("G")
+            self.w["wiersze"][poz]["dane"]["nazwa"] = t
+            self.wypelnij()
+
+    def kopiuj(self):
+        i = self.wiersz_akt()
+        if i >= 0:
+            import copy
+            self.w["wiersze"].insert(i + 1, copy.deepcopy(self.w["wiersze"][i]))
+            self.wypelnij(); self.t.setCurrentCell(i + 1, 1); self.ed.zmieniono()
+
+    def usun(self):
+        rows = sorted({x.row() for x in self.t.selectedIndexes()}, reverse=True)
+        if rows and pytaj(self, f"Usunąć zaznaczone wiersze ({len(rows)})?"):
+            for i in rows:
+                del self.w["wiersze"][i]
+            self.wypelnij(); self.ed.zmieniono()
+
+    def przesun(self, o):
+        i = self.wiersz_akt(); j = i + o
+        if 0 <= i < len(self.w["wiersze"]) and 0 <= j < len(self.w["wiersze"]):
+            w = self.w["wiersze"]; w[i], w[j] = w[j], w[i]
+            self.wypelnij(); self.t.setCurrentCell(j, self.t.currentColumn()); self.ed.zmieniono()
+
+
+class PanelUwagi(QWidget):
+    def __init__(self, ed):
+        super().__init__()
+        self.ed = ed
+        lay = QVBoxLayout(self)
+        h = QHBoxLayout(); h.addWidget(QLabel("<b>Orzeczenie</b>")); h.addWidget(btn("Wybierz z listy…", self.wybierz_orz)); h.addStretch()
+        lay.addLayout(h)
+        self.orz = QPlainTextEdit(); self.orz.setMaximumHeight(90); lay.addWidget(self.orz)
+        h = QHBoxLayout(); h.addWidget(QLabel("<b>Uwagi do pomiarów</b>"))
+        h.addWidget(btn("Generuj uwagi z ocen „Nie”", self.generuj)); h.addStretch()
+        lay.addLayout(h)
+        self.uw = QPlainTextEdit(); lay.addWidget(self.uw)
+        dol = QHBoxLayout()
+        g = QGroupBox("Data następnych badań"); gl = QFormLayout(g)
+        self.nast = QDateEdit(); self.nast.setCalendarPopup(True); self.nast.setDisplayFormat("yyyy-MM-dd")
+        self.lata = QSpinBox(); self.lata.setRange(1, 10); self.lata.setValue(5); self.lata.setSuffix(" lat")
+        b = btn("Ustaw od daty badania", self.ustaw_nast)
+        gl.addRow("Nie później niż", self.nast); gl.addRow("Okres", self.lata); gl.addRow(b)
+        dol.addWidget(g, 1)
+        g = QGroupBox("Wykonawcy pomiarów"); gl = QVBoxLayout(g)
+        h = QHBoxLayout(); h.addWidget(btn("Dodaj wybrane…", self.dodaj_wyk, QStyle.SP_FileIcon))
+        h.addWidget(btn("Usuń", self.usun_wyk, QStyle.SP_TrashIcon)); h.addStretch(); gl.addLayout(h)
+        self.lw = QListWidget(); gl.addWidget(self.lw)
+        dol.addWidget(g, 2)
+        lay.addLayout(dol)
+        self.wyk = []
+        for e in (self.orz, self.uw):
+            e.textChanged.connect(ed.zmieniono)
+        self.nast.dateChanged.connect(ed.zmieniono)
+
+    def laduj(self, p):
+        self.orz.setPlainText(p["orzeczenie"] or ""); self.uw.setPlainText(p["uwagi"] or "")
+        if p["nastepne"]:
+            self.nast.setDate(s2q(p["nastepne"]))
+        else:
+            self.nast.setDate(s2q(p["data_bad"]).addYears(5))
+        self.wyk = [r["wykonawca_id"] for r in self.ed.db.q("SELECT wykonawca_id FROM prot_wykonawcy WHERE prot_id=? ORDER BY poz", (p["id"],))]
+        self.pokaz_wyk()
+
+    def pokaz_wyk(self):
+        self.lw.clear()
+        for w in self.wyk:
+            r = self.ed.db.q1("SELECT nazwisko FROM wykonawcy WHERE id=?", (w,))
+            if r:
+                self.lw.addItem(r["nazwisko"])
+
+    def ustaw_nast(self):
+        self.nast.setDate(self.ed.p_nag.dbad.date().addYears(self.lata.value()))
+
+    def wybierz_orz(self):
+        rows = self.ed.db.q("SELECT * FROM orzeczenia ORDER BY id")
+        def dodaj(okno):
+            t, ok = QInputDialog.getMultiLineText(okno, "Nowe orzeczenie", "Treść:")
+            if ok and t.strip():
+                self.ed.db.x("INSERT INTO orzeczenia(tekst) VALUES(?)", (t.strip(),))
+            return [(x["tekst"], (x["tekst"],)) for x in self.ed.db.q("SELECT * FROM orzeczenia ORDER BY id")]
+        d = Wybor(self, "Orzeczenia", ["Opis"], [(r["tekst"], (r["tekst"],)) for r in rows], dodaj)
+        if d.exec() and d.wybrane():
+            self.orz.setPlainText(d.wybrane()[0])
+
+    def generuj(self):
+        linie = []
+        for w, sciezka in self.ed.wszystkie_tabele():
+            typ = w["typ"]
+            n, lp = [], 0
+            for r in w["wiersze"]:
+                if r["rodzaj"] != "P":
+                    continue
+                lp += 1
+                o = oblicz(typ, w["params"], r["dane"]).get("ocena")
+                if o == "Nie" or (r["dane"].get("uw") and o != "Tak"):
+                    n.append(f'- {lp}. {r["dane"].get("nazwa", "")}, ocena: {o or "-"}' + (f' {r["dane"]["uw"]}' if r["dane"].get("uw") else ""))
+            if n:
+                linie.append(f'{sciezka}{typ} – {TYPY[typ]["tytul"]}')
+                linie += n
+        if not linie:
+            QMessageBox.information(self, APP, "Brak pomiarów z oceną „Nie”."); return
+        tekst = "\n".join(linie)
+        if self.uw.toPlainText().strip():
+            if not pytaj(self, "Dopisać wygenerowane uwagi na końcu istniejących? (Nie = zastąp)"):
+                self.uw.setPlainText(tekst); return
+            tekst = self.uw.toPlainText().rstrip() + "\n\n" + tekst
+        self.uw.setPlainText(tekst)
+
+    def dodaj_wyk(self):
+        rows = self.ed.db.q("SELECT * FROM wykonawcy WHERE aktywny=1 ORDER BY nazwisko")
+        d = Wybor(self, "Wykonawcy pomiarów", ["Imię i nazwisko", "Funkcja"], [(r["id"], (r["nazwisko"], r["funkcja"])) for r in rows], wiele=True)
+        if d.exec():
+            for w in d.wybrane():
+                if w not in self.wyk:
+                    self.wyk.append(w)
+            self.pokaz_wyk(); self.ed.zmieniono()
+
+    def usun_wyk(self):
+        r = self.lw.currentRow()
+        if r >= 0:
+            del self.wyk[r]; self.pokaz_wyk(); self.ed.zmieniono()
+
+    def zapisz(self, pid):
+        db = self.ed.db
+        db.c.execute("UPDATE protokoly SET orzeczenie=?,uwagi=?,nastepne=? WHERE id=?",
+                     (self.orz.toPlainText(), self.uw.toPlainText(), q2s(self.nast.date()), pid))
+        db.c.execute("DELETE FROM prot_wykonawcy WHERE prot_id=?", (pid,))
+        for i, w in enumerate(self.wyk):
+            db.c.execute("INSERT INTO prot_wykonawcy VALUES(?,?,?)", (pid, w, i))
+
+
+class PanelDokumenty(QWidget):
+    def __init__(self, ed):
+        super().__init__()
+        self.ed = ed
+        lay = QVBoxLayout(self)
+        h = QHBoxLayout()
+        h.addWidget(btn("Dodaj z szablonu…", self.z_szablonu, QStyle.SP_FileIcon)); h.addWidget(btn("Dodaj pusty", self.pusty))
+        h.addWidget(btn("Usuń", self.usun, QStyle.SP_TrashIcon)); h.addStretch()
+        lay.addLayout(h)
+        sp = QSplitter(Qt.Horizontal)
+        self.lista = QListWidget(); self.lista.currentRowChanged.connect(self.pokaz)
+        sp.addWidget(self.lista)
+        p = QWidget(); pl = QVBoxLayout(p); pl.setContentsMargins(0, 0, 0, 0)
+        self.tyt = QLineEdit(); self.tres = QPlainTextEdit()
+        pl.addWidget(QLabel("Tytuł")); pl.addWidget(self.tyt); pl.addWidget(QLabel("Treść (drukowana na końcu protokołu)")); pl.addWidget(self.tres)
+        sp.addWidget(p); sp.setSizes([250, 750])
+        lay.addWidget(sp)
+        self.dok = []
+        self.tyt.textEdited.connect(self.zmiana); self.tres.textChanged.connect(self.zmiana)
+        self.akt = -1
+
+    def laduj(self, pid):
+        self.dok = [dict(tytul=r["tytul"], tresc=r["tresc"]) for r in self.ed.db.q("SELECT * FROM prot_dokumenty WHERE prot_id=? ORDER BY poz", (pid,))]
+        self.odswiez()
+
+    def odswiez(self):
+        self.lista.blockSignals(True); self.lista.clear()
+        for d in self.dok:
+            self.lista.addItem(d["tytul"])
+        self.lista.blockSignals(False)
+        self.akt = -1
+        if self.dok:
+            self.lista.setCurrentRow(0); self.pokaz(0)
+        else:
+            self.tyt.clear(); self.tres.clear()
+
+    def pokaz(self, i):
+        self.akt = -1
+        if 0 <= i < len(self.dok):
+            self.tyt.setText(self.dok[i]["tytul"]); self.tres.blockSignals(True); self.tres.setPlainText(self.dok[i]["tresc"]); self.tres.blockSignals(False)
+            self.akt = i
+
+    def zmiana(self, *_):
+        if 0 <= self.akt < len(self.dok):
+            self.dok[self.akt]["tytul"] = self.tyt.text(); self.dok[self.akt]["tresc"] = self.tres.toPlainText()
+            self.lista.item(self.akt).setText(self.tyt.text()); self.ed.zmieniono()
+
+    def z_szablonu(self):
+        rows = self.ed.db.q("SELECT * FROM szablony ORDER BY tytul")
+        d = Wybor(self, "Szablony", ["Opis"], [(r["id"], (r["tytul"],)) for r in rows])
+        if d.exec() and d.wybrane():
+            r = self.ed.db.q1("SELECT * FROM szablony WHERE id=?", (d.wybrane()[0],))
+            self.dok.append(dict(tytul=r["tytul"], tresc=r["tresc"])); self.odswiez(); self.lista.setCurrentRow(len(self.dok) - 1)
+            self.ed.zmieniono()
+
+    def pusty(self):
+        self.dok.append(dict(tytul="Nowy dokument dodatkowy", tresc="")); self.odswiez(); self.lista.setCurrentRow(len(self.dok) - 1)
+        self.ed.zmieniono()
+
+    def usun(self):
+        i = self.lista.currentRow()
+        if i >= 0 and pytaj(self, "Usunąć dokument z protokołu?"):
+            del self.dok[i]; self.odswiez(); self.ed.zmieniono()
+
+    def zapisz(self, pid):
+        self.ed.db.c.execute("DELETE FROM prot_dokumenty WHERE prot_id=?", (pid,))
+        for i, d in enumerate(self.dok):
+            self.ed.db.c.execute("INSERT INTO prot_dokumenty(prot_id,tytul,tresc,poz) VALUES(?,?,?,?)", (pid, d["tytul"], d["tresc"], i))
+
+
+def wczytaj_drzewo(db, pid):
+    """Zwraca listę węzłów (słowniki) z dziećmi i wierszami."""
+    wez = {r["id"]: dict(id=r["id"], parent=r["parent_id"], typ=r["typ"], nazwa=r["nazwa"] or "", rodzaj=r["rodzaj"],
+                         poz=r["poz"], params=json.loads(r["params"] or "{}"), dzieci=[], wiersze=[])
+           for r in db.q("SELECT * FROM wezly WHERE prot_id=? ORDER BY poz", (pid,))}
+    for w in wez.values():
+        if w["typ"] != "OBIEKT":
+            w["wiersze"] = [dict(rodzaj=r["rodzaj"], dane=json.loads(r["dane"] or "{}"))
+                            for r in db.q("SELECT * FROM wiersze WHERE wezel_id=? ORDER BY poz", (w["id"],))]
+    korzen = []
+    for w in sorted(wez.values(), key=lambda x: x["poz"]):
+        if w["parent"] and w["parent"] in wez:
+            wez[w["parent"]]["dzieci"].append(w)
+        else:
+            korzen.append(w)
+    return korzen
+
+
+def zapisz_drzewo(db, pid, korzen):
+    ids = [r["id"] for r in db.q("SELECT id FROM wezly WHERE prot_id=?", (pid,))]
+    for i in ids:
+        db.c.execute("DELETE FROM wiersze WHERE wezel_id=?", (i,))
+    db.c.execute("DELETE FROM wezly WHERE prot_id=?", (pid,))
+
+    def zap(w, parent, poz):
+        nid = db.c.execute("INSERT INTO wezly(prot_id,parent_id,typ,nazwa,rodzaj,poz,params) VALUES(?,?,?,?,?,?,?)",
+                           (pid, parent, w["typ"], w.get("nazwa", ""), w.get("rodzaj"), poz, json.dumps(w.get("params", {}), ensure_ascii=False))).lastrowid
+        for j, r in enumerate(w.get("wiersze", [])):
+            db.c.execute("INSERT INTO wiersze(wezel_id,poz,rodzaj,dane) VALUES(?,?,?,?)", (nid, j, r["rodzaj"], json.dumps(r["dane"], ensure_ascii=False)))
+        for j, d in enumerate(w.get("dzieci", [])):
+            zap(d, nid, j)
+    for i, w in enumerate(korzen):
+        zap(w, None, i)
+
+
+class EdycjaProtokolu(QWidget):
+    def __init__(self, glowne, db, pid):
+        super().__init__()
+        self.gl, self.db, self.pid = glowne, db, pid
+        self.zmiany = False
+        lay = QVBoxLayout(self)
+        tb = QHBoxLayout()
+        tb.addWidget(btn("Zapisz", self.zapisz, QStyle.SP_DialogSaveButton))
+        self.bdod = QPushButton("Dodaj wyniki ▾"); self.bdod.setIcon(self.style().standardIcon(QStyle.SP_FileDialogNewFolder))
+        m = QMenu(self)
+        m.addAction("Pomieszczenie / punkt (np. Mieszkanie 01)", self.dodaj_obiekt)
+        m.addSeparator()
+        for t in KOLEJNOSC_TYPOW:
+            m.addAction(f'{t} – {TYPY[t]["tytul"]}', lambda t=t: self.dodaj_tabele(t))
+        self.bdod.setMenu(m)
+        tb.addWidget(self.bdod)
+        tb.addWidget(btn("Zmień nazwę", self.zmien_nazwe))
+        tb.addWidget(btn("Usuń element", self.usun_wezel, QStyle.SP_TrashIcon))
+        tb.addWidget(btn("W górę", lambda: self.przesun(-1), QStyle.SP_ArrowUp))
+        tb.addWidget(btn("W dół", lambda: self.przesun(1), QStyle.SP_ArrowDown))
+        tb.addWidget(btn("Podgląd wydruku", self.podglad, QStyle.SP_FileDialogContentsView))
+        tb.addStretch()
+        tb.addWidget(btn("Zamknij", self.zamknij, QStyle.SP_DialogCloseButton))
+        lay.addLayout(tb)
+        sp = QSplitter(Qt.Horizontal)
+        self.drzewo = QTreeWidget(); self.drzewo.setHeaderHidden(True)
+        self.drzewo.currentItemChanged.connect(self.wybor_wezla)
+        sp.addWidget(self.drzewo)
+        self.stos = QStackedWidget()
+        self.p_nag = PanelNaglowek(self); self.p_pom = PanelPomieszczenie(self); self.p_tab = PanelTabeli(self)
+        self.p_uw = PanelUwagi(self); self.p_dok = PanelDokumenty(self)
+        self.p_wyn = QLabel("Wyniki pomiarów.\n\nUżyj „Dodaj wyniki ▾”: najpierw możesz dodać pomieszczenie (np. „Mieszkanie 01”),\n"
+                            "a pod nim tabele pomiarów (SWZ, RI-TNS…). Tabele można też dodać bezpośrednio tutaj.")
+        self.p_wyn.setAlignment(Qt.AlignTop | Qt.AlignLeft); self.p_wyn.setMargin(12)
+        for w in (self.p_nag, self.p_wyn, self.p_pom, self.p_tab, self.p_uw, self.p_dok):
+            self.stos.addWidget(w)
+        sp.addWidget(self.stos); sp.setSizes([330, 1100])
+        lay.addWidget(sp)
+        p = db.q1("SELECT * FROM protokoly WHERE id=?", (pid,))
+        self.p_nag.laduj(p); self.p_uw.laduj(p); self.p_dok.laduj(pid)
+        self.korzen = wczytaj_drzewo(db, pid)
+        self.buduj_drzewo()
+        self.zmiany = False
+        for e in (self.p_nag.numer, self.p_nag.zn, self.p_nag.za, self.p_nag.on, self.p_nag.ol):
+            e.textEdited.connect(self.zmieniono)
+        self.p_nag.dprot.dateChanged.connect(self.zmieniono); self.p_nag.dbad.dateChanged.connect(self.zmieniono)
+        self.p_nag.rodzaj.currentTextChanged.connect(self.zmieniono)
+
+    def tytul_karty(self):
+        return f"Edycja #{self.p_nag.numer.text()} {self.p_nag.on.text()}" + (" *" if self.zmiany else "")
+
+    def zmieniono(self, *_):
+        if not self.zmiany:
+            self.zmiany = True
+            self.gl.odswiez_tytul(self)
+
+    def etykieta(self, w):
+        if w["typ"] == "OBIEKT":
+            return w["nazwa"] + ("  (punkt)" if w.get("rodzaj") == "Punkt" else "")
+        n = sum(1 for r in w["wiersze"] if r["rodzaj"] == "P")
+        return f'{w["typ"]} – {TYPY[w["typ"]]["tytul"]}  [{n}]'
+
+    def buduj_drzewo(self, zaznacz=None):
+        self.drzewo.blockSignals(True)
+        self.drzewo.clear()
+        self.i_nag = QTreeWidgetItem(["Nagłówek"]); self.i_nag.setData(0, Qt.UserRole, ("NAG", None))
+        self.i_wyn = QTreeWidgetItem(["Wyniki pomiarów"]); self.i_wyn.setData(0, Qt.UserRole, ("WYN", None))
+        self.i_uw = QTreeWidgetItem(["Uwagi oraz wnioski"]); self.i_uw.setData(0, Qt.UserRole, ("UW", None))
+        self.i_dok = QTreeWidgetItem(["Dokumenty dodatkowe"]); self.i_dok.setData(0, Qt.UserRole, ("DOK", None))
+        self.drzewo.addTopLevelItems([self.i_nag, self.i_wyn, self.i_uw, self.i_dok])
+        self.mapa = {}
+        cel = None
+
+        def dodaj(rodzic, w):
+            nonlocal cel
+            it = QTreeWidgetItem([self.etykieta(w)])
+            it.setData(0, Qt.UserRole, ("W", id(w)))
+            if w["typ"] == "OBIEKT":
+                f = it.font(0); f.setBold(True); it.setFont(0, f)
+            self.mapa[id(w)] = w
+            rodzic.addChild(it)
+            if zaznacz is w:
+                cel = it
+            for d in w["dzieci"]:
+                dodaj(it, d)
+        for w in self.korzen:
+            dodaj(self.i_wyn, w)
+        self.drzewo.expandAll()
+        self.drzewo.blockSignals(False)
+        self.drzewo.setCurrentItem(cel or self.i_nag)
+        self.wybor_wezla(self.drzewo.currentItem(), None)
+
+    def odswiez_etykiety(self):
+        def idz(it):
+            k = it.data(0, Qt.UserRole)
+            if k and k[0] == "W":
+                it.setText(0, self.etykieta(self.mapa[k[1]]))
+            for i in range(it.childCount()):
+                idz(it.child(i))
+        idz(self.i_wyn)
+
+    def akt_wezel(self):
+        it = self.drzewo.currentItem()
+        if not it:
+            return None
+        k = it.data(0, Qt.UserRole)
+        return self.mapa.get(k[1]) if k and k[0] == "W" else None
+
+    def wybor_wezla(self, it, _prev=None):
+        self.odswiez_etykiety()
+        if not it:
+            return
+        k = it.data(0, Qt.UserRole)
+        if k[0] == "NAG":
+            self.stos.setCurrentWidget(self.p_nag)
+        elif k[0] == "WYN":
+            self.stos.setCurrentWidget(self.p_wyn)
+        elif k[0] == "UW":
+            self.stos.setCurrentWidget(self.p_uw)
+        elif k[0] == "DOK":
+            self.stos.setCurrentWidget(self.p_dok)
+        else:
+            w = self.mapa[k[1]]
+            if w["typ"] == "OBIEKT":
+                self.p_pom.laduj(w); self.stos.setCurrentWidget(self.p_pom)
+            else:
+                self.p_tab.laduj(w); self.stos.setCurrentWidget(self.p_tab)
+
+    def rodzic_listy(self, w):
+        """Zwraca listę, w której leży węzeł w."""
+        if w in self.korzen:
+            return self.korzen
+        for o in self.korzen:
+            if w in o["dzieci"]:
+                return o["dzieci"]
+        return None
+
+    def dodaj_obiekt(self):
+        t, ok = QInputDialog.getText(self, "Pomieszczenie / punkt", "Nazwa (np. ADM, Mieszkanie 01, Rozdzielnica RG):")
+        if not ok or not t.strip():
+            return
+        w = dict(typ="OBIEKT", nazwa=t.strip(), rodzaj="Pomieszczenie", params={}, dzieci=[], wiersze=[])
+        akt = self.akt_wezel()
+        if akt and akt in self.korzen:
+            self.korzen.insert(self.korzen.index(akt) + 1, w)
+        elif akt:
+            rodz = next((o for o in self.korzen if akt in o["dzieci"]), None)
+            self.korzen.insert(self.korzen.index(rodz) + 1 if rodz else len(self.korzen), w)
+        else:
+            self.korzen.append(w)
+        self.zmieniono(); self.buduj_drzewo(w)
+
+    def dodaj_tabele(self, typ):
+        w = dict(typ=typ, nazwa="", params={k: dom for k, e, o, dom in TYPY[typ]["params"]}, dzieci=[], wiersze=[])
+        akt = self.akt_wezel()
+        if akt and akt["typ"] == "OBIEKT":
+            # skopiuj parametry z ostatniej tabeli tego typu
+            akt["dzieci"].append(w)
+        elif akt:
+            lst = self.rodzic_listy(akt); lst.insert(lst.index(akt) + 1, w)
+        else:
+            self.korzen.append(w)
+        for _, tab in self.wszystkie_tabele():
+            pass
+        poprz = [t for t, _ in self.wszystkie_tabele() if t["typ"] == typ and t is not w]
+        if poprz:
+            w["params"] = dict(poprz[-1]["params"])
+        self.zmieniono(); self.buduj_drzewo(w)
+
+    def zmien_nazwe(self):
+        w = self.akt_wezel()
+        if w and w["typ"] == "OBIEKT":
+            t, ok = QInputDialog.getText(self, "Zmień nazwę", "Nazwa:", text=w["nazwa"])
+            if ok and t.strip():
+                w["nazwa"] = t.strip(); self.zmieniono(); self.buduj_drzewo(w)
+
+    def usun_wezel(self):
+        w = self.akt_wezel()
+        if not w:
+            return
+        if not pytaj(self, "Usunąć zaznaczony element razem z jego wynikami?"):
+            return
+        lst = self.rodzic_listy(w)
+        lst.remove(w); self.zmieniono(); self.buduj_drzewo()
+
+    def przesun(self, o):
+        w = self.akt_wezel()
+        if not w:
+            return
+        lst = self.rodzic_listy(w); i = lst.index(w); j = i + o
+        if 0 <= j < len(lst):
+            lst[i], lst[j] = lst[j], lst[i]; self.zmieniono(); self.buduj_drzewo(w)
+
+    def wszystkie_tabele(self):
+        out = []
+        for w in self.korzen:
+            if w["typ"] == "OBIEKT":
+                for d in w["dzieci"]:
+                    out.append((d, w["nazwa"] + " / "))
+            else:
+                out.append((w, ""))
+        return out
+
+    def zapisz(self):
+        self.p_nag.zapisz(self.pid); self.p_uw.zapisz(self.pid); self.p_dok.zapisz(self.pid)
+        zapisz_drzewo(self.db, self.pid, self.korzen)
+        self.db.c.execute("UPDATE protokoly SET zmieniono=? WHERE id=?", (datetime.datetime.now().isoformat(timespec="seconds"), self.pid))
+        self.db.c.commit()
+        self.korzen = wczytaj_drzewo(self.db, self.pid)
+        akt = self.drzewo.currentItem().data(0, Qt.UserRole) if self.drzewo.currentItem() else None
+        self.buduj_drzewo()
+        self.zmiany = False
+        self.gl.odswiez_tytul(self); self.gl.lista.odswiez()
+        return True
+
+    def podglad(self):
+        if self.zmiany:
+            self.zapisz()
+        podglad_wydruku(self, self.db, [self.pid])
+
+    def zamknij(self):
+        self.gl.zamknij_karte(self)
+
+    def czy_mozna_zamknac(self):
+        if not self.zmiany:
+            return True
+        r = QMessageBox.question(self, APP, "Zapisać zmiany w protokole?", QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel)
+        if r == QMessageBox.Cancel:
+            return False
+        if r == QMessageBox.Yes:
+            self.zapisz()
+        return True
+
+# ============================================================ WYDRUK
+def e(s):
+    return html.escape("" if s is None else str(s))
+
+def html_protokolu(db, pid):
+    p = db.q1("SELECT * FROM protokoly WHERE id=?", (pid,))
+    korzen = wczytaj_drzewo(db, pid)
+    tabele = []
+    for w in korzen:
+        if w["typ"] == "OBIEKT":
+            for d in w["dzieci"]:
+                tabele.append((w, d))
+        else:
+            tabele.append((None, w))
+    typy_uzyte = []
+    for o, t in tabele:
+        if t["typ"] not in typy_uzyte and any(r["rodzaj"] == "P" for r in t["wiersze"]):
+            typy_uzyte.append(t["typ"])
+    wyk = [r["nazwisko"] for r in db.q("""SELECT w.nazwisko FROM prot_wykonawcy p JOIN wykonawcy w ON w.id=p.wykonawca_id
+                                           WHERE p.prot_id=? ORDER BY p.poz""", (pid,))]
+    mier = db.q("""SELECT m.* FROM prot_mierniki p JOIN mierniki m ON m.id=p.miernik_id WHERE p.prot_id=? ORDER BY p.poz""", (pid,))
+    dok = db.q("SELECT * FROM prot_dokumenty WHERE prot_id=? ORDER BY poz", (pid,))
+    css = """<style>
+      body{font-family:Arial; font-size:9.5pt}
+      h1{font-size:22pt; text-align:center; margin:0}
+      h2{font-size:12pt; margin-top:14px; margin-bottom:4px}
+      h3{font-size:10.5pt; margin-top:10px; margin-bottom:3px}
+      table.t{border-collapse:collapse; width:100%}
+      table.t td, table.t th{border:1px solid #000; padding:2px 4px; font-size:8.5pt}
+      table.t th{background:#E8E8E8}
+      .g td{background:#F2F2F2; font-style:italic}
+      .leg{font-size:7pt; color:#333}
+      .nie{color:#C00000; font-weight:bold}
+    </style>"""
+    h = [f"<html><head>{css}</head><body>"]
+    # --- strona tytułowa
+    h.append("<br><br><br>")
+    h.append(f'<h1>Protokół z pomiarów elektrycznych<br>nr {e(p["numer"])}</h1><br><br>')
+    h.append('<p style="font-size:16pt; margin-left:40px">' + "<br>".join(e(TYPY[t]["tytul"]) for t in typy_uzyte) + "</p><br>")
+    h.append('<p style="font-size:16pt; margin-left:40px">Zleceniodawca</p>')
+    h.append(f'<p align="center"><span style="font-size:17pt; font-weight:bold">{e(p["zlec_nazwa"])}<br>{e(p["zlec_adres"])}</span></p><br>')
+    h.append('<p style="font-size:16pt; margin-left:40px">Obiekt</p>')
+    h.append(f'<p align="center"><span style="font-size:17pt; font-weight:bold">{e(p["obiekt_nazwa"])}<br>{e(p["lokalizacja"])}</span></p><br>')
+    h.append(f'<table style="font-size:16pt; margin-left:40px" cellpadding="3"><tr><td width="330">Data wykonywania pomiarów:</td>'
+             f'<td>{e(p["data_bad"])}</td></tr><tr><td>Rodzaj pomiarów:</td><td>{e(p["rodzaj"])}</td></tr></table><br><br>')
+    h.append(f'<p style="font-size:16pt; margin-left:40px">Data następnych pomiarów<br>&nbsp;&nbsp;Nie później niż {e(p["nastepne"])}</p><br>')
+    h.append(f'<p style="font-size:16pt; margin-left:40px">Pomiary wykonali<br>' + "<br>".join(e(x) for x in wyk) + "</p>")
+    # --- spis treści + nagłówek
+    h.append('<p style="page-break-before:always"></p>')
+    h.append(f'<p style="text-align:right">Data dokumentu: {e(p["data_prot"])}</p>')
+    h.append(f'<h1 style="font-size:15pt">Protokół nr {e(p["numer"])}</h1><p style="text-align:center">{e(p["rodzaj"])}</p>')
+    h.append("<h2>Spis treści</h2><p>1. Nagłówek<br>2. Uwagi oraz wnioski<br>3. Wyniki pomiarów<br>" +
+             "".join(f"&nbsp;&nbsp;&nbsp;– {e(TYPY[t]['tytul'])}<br>" for t in typy_uzyte) +
+             "".join(f"{4 + i}. {e(d['tytul'])}<br>" for i, d in enumerate(dok)) + "</p>")
+    h.append("<h2>1. Nagłówek</h2>")
+    h.append('<table cellpadding="2">'
+             f'<tr><td width="170"><b>Zleceniodawca:</b></td><td>{e(p["zlec_nazwa"])}, {e(p["zlec_adres"])}</td></tr>'
+             f'<tr><td><b>Obiekt:</b></td><td>{e(p["obiekt_nazwa"])}, {e(p["lokalizacja"])}</td></tr>'
+             f'<tr><td><b>Data badania:</b></td><td>{e(p["data_bad"])}</td></tr></table>')
+    if mier:
+        h.append('<h3>Przyrządy pomiarowe</h3><table class="t" width="100%" cellspacing="0"><tr><th>Typ</th><th>Nazwa miernika</th><th>Numer seryjny</th></tr>' +
+                 "".join(f'<tr><td>{e(m["typ"])}</td><td>{e(m["nazwa"])}</td><td>{e(m["numer"])}</td></tr>' for m in mier) + "</table>")
+    h.append("<h2>2. Uwagi oraz wnioski</h2>")
+    h.append(f'<p><b>Orzeczenie:</b> {e(p["orzeczenie"])}</p>')
+    if (p["uwagi"] or "").strip():
+        h.append("<p><b>Uwagi do pomiarów:</b><br>" + e(p["uwagi"]).replace("\n", "<br>") + "</p>")
+    h.append(f'<p><b>Data następnych badań:</b> nie później niż {e(p["nastepne"])}</p>')
+    h.append("<p><b>Wykonawcy pomiarów:</b> " + ", ".join(e(x) for x in wyk) + "</p>")
+    # --- wyniki
+    h.append('<h2 style="page-break-before:always">3. Wyniki pomiarów</h2>')
+    ost_obiekt = object()
+    for o, t in tabele:
+        if not t["wiersze"]:
+            continue
+        if o is not ost_obiekt and o is not None:
+            h.append(f'<h2 style="font-size:11.5pt">{e(o["nazwa"])}</h2>')
+        ost_obiekt = o
+        d = TYPY[t["typ"]]
+        par = ", ".join(f"{etyk}: {e(t['params'].get(k, dom))}" for k, etyk, op, dom in d["params"])
+        h.append(f'<h3>{e(d["tytul"])}</h3>' + (f'<p style="font-size:8pt">{par}</p>' if par else ""))
+        kol = [k for k in d["kol"] if k[0] != "uw"]
+        h.append('<table class="t" width="100%" cellspacing="0"><tr><th>Lp</th>' + "".join(("<th width='22%'>" if k[0] == "nazwa" else "<th>") + e(k[1]) + "</th>" for k in kol) + "</tr>")
+        lp = 0
+        uwagi_wierszy = []
+        for r in t["wiersze"]:
+            if r["rodzaj"] == "G":
+                h.append(f'<tr class="g"><td></td><td colspan="{len(kol)}"><i>{e(r["dane"].get("nazwa", ""))}</i></td></tr>')
+                continue
+            lp += 1
+            dd = oblicz(t["typ"], t["params"], dict(r["dane"]))
+            if dd.get("uw"):
+                uwagi_wierszy.append(f'{lp}. {dd.get("nazwa", "")}: {dd["uw"]}')
+            cells = []
+            for k, hh, rodz in kol:
+                v = dd.get(k)
+                s = fmt(v) if isinstance(v, (int, float)) else ("" if v is None else str(v))
+                if rodz not in ("obw", "t"):
+                    s = s.replace(".", ",")
+                cl = ' class="nie"' if k == "ocena" and s == "Nie" else ""
+                al = "" if k == "nazwa" else ' align="center"'
+                cells.append(f"<td{al}{cl}>{e(s)}</td>")
+            h.append(f'<tr><td align="center">{lp}</td>' + "".join(cells) + "</tr>")
+        h.append("</table>")
+        h.append(f'<p class="leg">Legenda: {e(d["legenda"])}</p>')
+        if uwagi_wierszy:
+            h.append('<p style="font-size:8pt"><b>Uwagi:</b> ' + "; ".join(e(x) for x in uwagi_wierszy) + "</p>")
+    # --- dokumenty dodatkowe
+    for d in dok:
+        h.append('<p style="page-break-before:always"></p>')
+        h.append(f"<h2>{e(d['tytul'])}</h2>")
+        tresc = d["tresc"] or ""
+        if tresc.startswith(d["tytul"]):
+            tresc = tresc[len(d["tytul"]):].lstrip()
+        h.append("<p>" + e(tresc).replace("\n", "<br>") + "</p>")
+    h.append("</body></html>")
+    return "".join(h)
+
+
+def dokument(db, pids):
+    doc = QTextDocument()
+    doc.setDefaultFont(QFont("Arial", 9))
+    doc.setHtml('<p style="page-break-before:always"></p>'.join(html_protokolu(db, p) for p in pids))
+    return doc
+
+
+def drukarka():
+    pr = QPrinter(QPrinter.HighResolution)
+    pr.setPageLayout(QPageLayout(QPageSize(QPageSize.A4), QPageLayout.Portrait, QMarginsF(15, 15, 15, 15), QPageLayout.Millimeter))
+    return pr
+
+
+def podglad_wydruku(rodzic, db, pids):
+    doc = dokument(db, pids)
+    pr = drukarka()
+    dlg = QPrintPreviewDialog(pr, rodzic)
+    dlg.setWindowTitle("Podgląd wydruku")
+    dlg.resize(1100, 900)
+    dlg.paintRequested.connect(lambda p: doc.print_(p))
+    # przycisk zapisu PDF
+    tb = dlg.findChild(QToolBar)
+    if tb:
+        a = QAction("Zapisz PDF", dlg)
+        a.triggered.connect(lambda: zapisz_pdf(dlg, db, pids))
+        tb.addSeparator(); tb.addAction(a)
+    dlg.exec()
+
+
+def zapisz_pdf(rodzic, db, pids, sciezka=None):
+    if not sciezka:
+        p = db.q1("SELECT numer, obiekt_nazwa FROM protokoly WHERE id=?", (pids[0],))
+        nazwa = re.sub(r'[\\/:*?"<>|]', "_", f'Protokol {p["numer"]} {p["obiekt_nazwa"] or ""}'.strip()) + ".pdf"
+        sciezka, _ = QFileDialog.getSaveFileName(rodzic, "Zapisz PDF", os.path.join(os.path.expanduser("~"), "Documents", nazwa), "PDF (*.pdf)")
+        if not sciezka:
+            return
+    pr = drukarka()
+    pr.setOutputFormat(QPrinter.PdfFormat)
+    pr.setOutputFileName(sciezka)
+    dokument(db, pids).print_(pr)
+    return sciezka
+
+# ============================================================ ZESTAWIENIE
+def tryby_liczenia():
+    t = ["Pomieszczenia (każde raz)", "Punkty (każdy raz)", "Pomieszczenia i punkty (każde raz)", "Protokoły (każdy raz)"]
+    t += [f"Pomieszczenia z pomiarem {x}" for x in KOLEJNOSC_TYPOW]
+    t += [f"Pomiary {x} (każdy obwód)" for x in KOLEJNOSC_TYPOW]
+    t += ["Ilość ręczna"]
+    return t
+
+
+def policz(db, pids, tryb):
+    wynik = 0
+    for pid in pids:
+        korzen = wczytaj_drzewo(db, pid)
+        obiekty = [w for w in korzen if w["typ"] == "OBIEKT"]
+        tabele = [d for w in obiekty for d in w["dzieci"]] + [w for w in korzen if w["typ"] != "OBIEKT"]
+        ma_pomiar = lambda t: any(r["rodzaj"] == "P" for r in t["wiersze"])
+        if tryb == "Protokoły (każdy raz)":
+            wynik += 1
+        elif tryb in ("Pomieszczenia (każde raz)", "Punkty (każdy raz)", "Pomieszczenia i punkty (każde raz)"):
+            for o in obiekty:
+                rz = o.get("rodzaj") or "Pomieszczenie"
+                if not any(ma_pomiar(t) for t in o["dzieci"]):
+                    continue
+                if tryb.startswith("Pomieszczenia i") or (tryb.startswith("Pomieszczenia") and rz == "Pomieszczenie") or \
+                        (tryb.startswith("Punkty") and rz == "Punkt"):
+                    wynik += 1
+        elif tryb.startswith("Pomieszczenia z pomiarem "):
+            typ = tryb.split()[-1]
+            wynik += sum(1 for o in obiekty if any(t["typ"] == typ and ma_pomiar(t) for t in o["dzieci"]))
+        elif tryb.startswith("Pomiary "):
+            typ = tryb.split()[1]
+            wynik += sum(1 for t in tabele if t["typ"] == typ for r in t["wiersze"] if r["rodzaj"] == "P")
+    return wynik
+
+
+class OknoZestawienia(QWidget):
+    def __init__(self, glowne, db, pids):
+        super().__init__()
+        self.gl, self.db, self.pids = glowne, db, pids
+        lay = QVBoxLayout(self)
+        h = QHBoxLayout()
+        h.addWidget(btn("Przelicz", self.przelicz, QStyle.SP_BrowserReload))
+        h.addWidget(btn("Dodaj pozycję", self.dodaj, QStyle.SP_FileIcon))
+        h.addWidget(btn("Usuń pozycję", self.usun, QStyle.SP_TrashIcon))
+        h.addWidget(btn("Zapisz jako domyślne (ceny i pozycje)", self.zapisz_dom, QStyle.SP_DialogSaveButton))
+        h.addWidget(btn("Kopiuj do schowka", self.kopiuj))
+        h.addWidget(btn("Podgląd wydruku", self.drukuj, QStyle.SP_FileDialogContentsView))
+        h.addStretch()
+        h.addWidget(btn("Zamknij", lambda: self.gl.zamknij_karte(self), QStyle.SP_DialogCloseButton))
+        lay.addLayout(h)
+        prot = [db.q1("SELECT numer, zlec_nazwa, obiekt_nazwa FROM protokoly WHERE id=?", (p,)) for p in pids]
+        self.opis = "Zestawienie dotyczy następujących protokołów:\n" + "\n".join(f'  – {r["numer"]}  {r["zlec_nazwa"] or ""}  {r["obiekt_nazwa"] or ""}' for r in prot)
+        l = QLabel(self.opis); lay.addWidget(l)
+        self.t = QTableWidget(0, 5)
+        self.t.setHorizontalHeaderLabels(["Rodzaj czynności", "Co liczyć", "Ilość", "Cena [zł]", "Wartość [zł]"])
+        self.t.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
+        self.t.setColumnWidth(1, 300)
+        self.t.cellChanged.connect(self.zmiana)
+        lay.addWidget(self.t)
+        self.suma = QLabel(); f = self.suma.font(); f.setBold(True); f.setPointSize(f.pointSize() + 2); self.suma.setFont(f)
+        self.suma.setAlignment(Qt.AlignRight)
+        lay.addWidget(self.suma)
+        lay.addWidget(QLabel("„Co liczyć” wybierasz z listy w każdym wierszu. „Ilość ręczna” – wpisz ilość sam. "
+                             "Pomieszczenie liczy się raz, jeśli ma choć jeden pomiar."))
+        self.blok = False
+        for r in db.q("SELECT * FROM zest_pozycje ORDER BY poz"):
+            self.dodaj(r["nazwa"], r["tryb"], r["ilosc"], r["cena"])
+        self.przelicz()
+
+    def dodaj(self, nazwa="Nowa pozycja", tryb="Ilość ręczna", ilosc=1, cena=0):
+        if not isinstance(nazwa, str):
+            nazwa, tryb, ilosc, cena = "Nowa pozycja", "Ilość ręczna", 1, 0
+        self.blok = True
+        i = self.t.rowCount(); self.t.insertRow(i)
+        self.t.setItem(i, 0, QTableWidgetItem(nazwa))
+        cb = QComboBox(); cb.addItems(tryby_liczenia()); cb.setCurrentText(tryb)
+        cb.currentTextChanged.connect(lambda *_: self.przelicz())
+        self.t.setCellWidget(i, 1, cb)
+        self.t.setItem(i, 2, QTableWidgetItem(fmt(ilosc or 0)))
+        self.t.setItem(i, 3, QTableWidgetItem(f"{(cena or 0):.2f}".replace(".", ",")))
+        w = QTableWidgetItem(""); w.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable); self.t.setItem(i, 4, w)
+        self.blok = False
+        self.przelicz()
+
+    def usun(self):
+        r = self.t.currentRow()
+        if r >= 0:
+            self.t.removeRow(r); self.przelicz()
+
+    def zmiana(self, i, j):
+        if not self.blok and j in (2, 3):
+            self.przelicz()
+
+    def przelicz(self):
+        self.blok = True
+        suma = 0
+        for i in range(self.t.rowCount()):
+            tryb = self.t.cellWidget(i, 1).currentText()
+            it = self.t.item(i, 2)
+            if tryb != "Ilość ręczna":
+                it.setText(fmt(policz(self.db, self.pids, tryb)))
+                it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable); it.setBackground(QColor("#F2F2F2"))
+            else:
+                it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsEditable); it.setBackground(QColor("white"))
+            il = num(it.text()) or 0; c = num(self.t.item(i, 3).text()) or 0
+            self.t.item(i, 4).setText(f"{il * c:,.2f} zł".replace(",", " ").replace(".", ","))
+            suma += il * c
+        self.suma.setText(f"Cena całkowita: {suma:,.2f} zł".replace(",", " ").replace(".", ","))
+        self.blok = False
+
+    def wiersze(self):
+        return [(self.t.item(i, 0).text(), self.t.cellWidget(i, 1).currentText(), self.t.item(i, 2).text(),
+                 self.t.item(i, 3).text(), self.t.item(i, 4).text()) for i in range(self.t.rowCount())]
+
+    def zapisz_dom(self):
+        self.db.c.execute("DELETE FROM zest_pozycje")
+        for i, (n, t, il, c, w) in enumerate(self.wiersze()):
+            self.db.c.execute("INSERT INTO zest_pozycje(nazwa,tryb,ilosc,cena,poz) VALUES(?,?,?,?,?)",
+                              (n, t, num(il) if t == "Ilość ręczna" else 0, num(c) or 0, i))
+        self.db.c.commit()
+        QMessageBox.information(self, APP, "Zapisano. Te pozycje i ceny będą proponowane w kolejnych zestawieniach.")
+
+    def kopiuj(self):
+        linie = ["Rodzaj czynności\tIlość\tCena\tWartość"] + [f"{n}\t{il}\t{c}\t{w}" for n, t, il, c, w in self.wiersze()]
+        linie.append(self.suma.text())
+        QGuiApplication.clipboard().setText("\n".join(linie))
+        QMessageBox.information(self, APP, "Skopiowano – możesz wkleić do Excela lub e-maila.")
+
+    def drukuj(self):
+        h = ["<html><body style='font-family:Arial'><h2>Zestawienie</h2><p>" + e(self.opis).replace("\n", "<br>") + "</p>",
+             "<table border='1' cellspacing='0' cellpadding='4' width='100%'><tr><th>Rodzaj czynności</th><th>Ilość</th><th>Cena</th><th>Wartość</th></tr>"]
+        for n, t, il, c, w in self.wiersze():
+            h.append(f"<tr><td>{e(n)}</td><td align='center'>{e(il)}</td><td align='right'>{e(c)} zł</td><td align='right'>{e(w)}</td></tr>")
+        h.append(f"</table><p align='right'><b>{e(self.suma.text())}</b></p></body></html>")
+        doc = QTextDocument(); doc.setHtml("".join(h))
+        dlg = QPrintPreviewDialog(drukarka(), self); dlg.paintRequested.connect(lambda p: doc.print_(p)); dlg.exec()
+
+# ============================================================ LISTA PROTOKOŁÓW
+class ListaProtokolow(QWidget):
+    KOL = [("numer", "Numer"), ("data_bad", "Data"), ("status", "Status"), ("rodzaj", "Rodzaj"), ("utworzyl", "Utworzony przez"),
+           ("zlec_nazwa", "Zleceniodawca"), ("obiekt_nazwa", "Obiekt"), ("lokalizacja", "Lokalizacja")]
+
+    def __init__(self, glowne, db):
+        super().__init__()
+        self.gl, self.db = glowne, db
+        lay = QVBoxLayout(self)
+        h = QHBoxLayout()
+        for tekst, slot, ik in [("Nowy protokół", self.nowy, QStyle.SP_FileIcon), ("Edytuj protokół", self.edytuj, QStyle.SP_FileDialogDetailedView),
+                                ("Podgląd wydruku", self.podglad, QStyle.SP_FileDialogContentsView), ("Zapisz PDF", self.pdf, QStyle.SP_DialogSaveButton),
+                                ("Zestawienie", self.zestawienie, QStyle.SP_FileDialogListView), ("Powiel", self.powiel, None),
+                                ("Usuń", self.usun, QStyle.SP_TrashIcon)]:
+            h.addWidget(btn(tekst, slot, ik))
+        h.addStretch()
+        self.sz = QLineEdit(); self.sz.setPlaceholderText("Szukaj (numer, zleceniodawca, obiekt…)"); self.sz.setMinimumWidth(280)
+        self.sz.textChanged.connect(self.filtr)
+        h.addWidget(self.sz)
+        lay.addLayout(h)
+        self.t = QTableWidget(0, len(self.KOL))
+        self.t.setHorizontalHeaderLabels([k[1] for k in self.KOL])
+        self.t.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
+        self.t.horizontalHeader().setStretchLastSection(True)
+        for j, w in enumerate([90, 95, 80, 150, 140, 220, 200]):
+            self.t.setColumnWidth(j, w)
+        self.t.setSelectionBehavior(QAbstractItemView.SelectRows)
+        self.t.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.t.setSortingEnabled(True)
+        self.t.doubleClicked.connect(self.edytuj)
+        lay.addWidget(self.t)
+        self.info = QLabel(); lay.addWidget(self.info)
+        self.odswiez()
+
+    def odswiez(self):
+        self.t.setSortingEnabled(False)
+        rows = self.db.q("SELECT * FROM protokoly ORDER BY rok DESC, nr DESC, id DESC")
+        self.t.setRowCount(len(rows))
+        for i, r in enumerate(rows):
+            for j, (k, _) in enumerate(self.KOL):
+                it = QTableWidgetItem(r[k] or "")
+                it.setData(Qt.UserRole, r["id"])
+                self.t.setItem(i, j, it)
+        self.t.setSortingEnabled(True)
+        self.info.setText(f"Protokoły: {len(rows)}      Baza danych: {self.db.sciezka}")
+        self.filtr(self.sz.text())
+
+    def filtr(self, s):
+        s = s.lower()
+        for i in range(self.t.rowCount()):
+            txt = " ".join(self.t.item(i, j).text() for j in range(self.t.columnCount()))
+            self.t.setRowHidden(i, s not in txt.lower())
+
+    def zaznaczone(self):
+        rows = sorted({x.row() for x in self.t.selectedIndexes()})
+        return [self.t.item(r, 0).data(Qt.UserRole) for r in rows if not self.t.isRowHidden(r)]
+
+    def nowy(self):
+        dzis = QDate.currentDate()
+        nr = self.db.nastepny_numer(dzis.year())
+        pid = self.db.x("""INSERT INTO protokoly(numer,nr,rok,data_prot,data_bad,rodzaj,nastepne,utworzyl,status)
+                           VALUES(?,?,?,?,?,?,?,?,'Normalny')""",
+                        (f"{nr}/{dzis.year()}", nr, dzis.year(), q2s(dzis), q2s(dzis), "z badań okresowych",
+                         q2s(dzis.addYears(5)), wczytaj_ustawienia().get("uzytkownik", "")))
+        for t in self.db.q("SELECT * FROM szablony WHERE tytul LIKE 'Akty prawne%' LIMIT 1"):
+            self.db.x("INSERT INTO prot_dokumenty(prot_id,tytul,tresc,poz) VALUES(?,?,?,0)", (pid, t["tytul"], t["tresc"]))
+        self.odswiez()
+        self.gl.otworz_protokol(pid)
+
+    def edytuj(self, *_):
+        z = self.zaznaczone()
+        if z:
+            self.gl.otworz_protokol(z[0])
+
+    def podglad(self):
+        z = self.zaznaczone()
+        if z:
+            podglad_wydruku(self, self.db, z)
+
+    def pdf(self):
+        z = self.zaznaczone()
+        if z:
+            s = zapisz_pdf(self, self.db, z)
+            if s:
+                QMessageBox.information(self, APP, f"Zapisano:\n{s}")
+
+    def zestawienie(self):
+        z = self.zaznaczone()
+        if not z:
+            QMessageBox.information(self, APP, "Zaznacz jeden lub kilka protokołów (Ctrl / Shift + klik)."); return
+        self.gl.dodaj_karte(OknoZestawienia(self.gl, self.db, z), f"Zestawienie ({len(z)})")
+
+    def powiel(self):
+        z = self.zaznaczone()
+        if not z:
+            return
+        src = z[0]
+        p = dict(self.db.q1("SELECT * FROM protokoly WHERE id=?", (src,)))
+        dzis = QDate.currentDate(); nr = self.db.nastepny_numer(dzis.year())
+        del p["id"]
+        p.update(numer=f"{nr}/{dzis.year()}", nr=nr, rok=dzis.year(), data_prot=q2s(dzis), data_bad=q2s(dzis), nastepne=q2s(dzis.addYears(5)))
+        k = list(p)
+        pid = self.db.x(f"INSERT INTO protokoly({','.join(k)}) VALUES({','.join('?' * len(k))})", [p[x] for x in k])
+        for tab in ("prot_mierniki", "prot_wykonawcy"):
+            col = "miernik_id" if tab == "prot_mierniki" else "wykonawca_id"
+            self.db.x(f"INSERT INTO {tab} SELECT ?,{col},poz FROM {tab} WHERE prot_id=?", (pid, src))
+        self.db.x("INSERT INTO prot_dokumenty(prot_id,tytul,tresc,poz) SELECT ?,tytul,tresc,poz FROM prot_dokumenty WHERE prot_id=?", (pid, src))
+        zapisz_drzewo(self.db, pid, wczytaj_drzewo(self.db, src)); self.db.c.commit()
+        self.odswiez()
+        QMessageBox.information(self, APP, f"Utworzono protokół {nr}/{dzis.year()} jako kopię.")
+
+    def usun(self):
+        z = self.zaznaczone()
+        if not z or not pytaj(self, f"Usunąć zaznaczone protokoły ({len(z)})? Tej operacji nie można cofnąć."):
+            return
+        for pid in z:
+            self.gl.zamknij_protokol(pid, pytaj_o_zapis=False)
+            for w in self.db.q("SELECT id FROM wezly WHERE prot_id=?", (pid,)):
+                self.db.c.execute("DELETE FROM wiersze WHERE wezel_id=?", (w["id"],))
+            for tab in ("wezly", "prot_mierniki", "prot_wykonawcy", "prot_dokumenty"):
+                self.db.c.execute(f"DELETE FROM {tab} WHERE prot_id=?", (pid,))
+            self.db.c.execute("DELETE FROM protokoly WHERE id=?", (pid,))
+        self.db.c.commit(); self.odswiez()
+
+
+class OknoAlarmow(QDialog):
+    def __init__(self, rodzic, db):
+        super().__init__(rodzic)
+        self.setWindowTitle("Alarmy – zbliżające się badania")
+        self.resize(1000, 500)
+        lay = QVBoxLayout(self)
+        h = QHBoxLayout(); h.addWidget(QLabel("Pokaż obiekty, których następne badanie wypada w ciągu:"))
+        self.dni = QSpinBox(); self.dni.setRange(1, 3650); self.dni.setValue(90); self.dni.setSuffix(" dni")
+        self.dni.valueChanged.connect(self.odswiez); h.addWidget(self.dni); h.addStretch(); lay.addLayout(h)
+        self.t = QTableWidget(0, 5); self.t.setHorizontalHeaderLabels(["Następne badanie", "Ostatni protokół", "Zleceniodawca", "Obiekt", "Lokalizacja"])
+        self.t.horizontalHeader().setStretchLastSection(True); self.t.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        lay.addWidget(self.t)
+        self.db = db
+        bb = QDialogButtonBox(QDialogButtonBox.Close); bb.rejected.connect(self.reject); lay.addWidget(bb)
+        self.odswiez()
+
+    def odswiez(self):
+        gran = q2s(QDate.currentDate().addDays(self.dni.value()))
+        rows = self.db.q("""SELECT p.* FROM protokoly p WHERE p.nastepne IS NOT NULL AND p.nastepne<>'' AND p.nastepne<=?
+                            AND p.id = (SELECT p2.id FROM protokoly p2 WHERE COALESCE(p2.lokalizacja,'')=COALESCE(p.lokalizacja,'')
+                                        ORDER BY p2.data_bad DESC, p2.id DESC LIMIT 1)
+                            ORDER BY p.nastepne""", (gran,))
+        self.t.setRowCount(len(rows))
+        for i, r in enumerate(rows):
+            for j, k in enumerate(["nastepne", "numer", "zlec_nazwa", "obiekt_nazwa", "lokalizacja"]):
+                it = QTableWidgetItem(r[k] or "")
+                if r["nastepne"] < q2s(QDate.currentDate()):
+                    it.setForeground(QBrush(QColor("#C00000")))
+                self.t.setItem(i, j, it)
+
+# ============================================================ OKNO GŁÓWNE
+class Glowne(QMainWindow):
+    def __init__(self):
+        super().__init__()
+        self.ust = wczytaj_ustawienia()
+        sciezka = self.ust.get("baza") or domyslna_baza()
+        self.db = Baza(sciezka)
+        self.ust["baza"] = sciezka; zapisz_ustawienia(self.ust)
+        self.setWindowTitle(f"{APP} {WERSJA}")
+        self.resize(1450, 860)
+        mb = self.menuBar()
+        m = mb.addMenu("Kartoteki")
+        m.addAction("Kartoteka protokołów", lambda: self.karty.setCurrentIndex(0))
+        m.addAction("Zleceniodawcy i obiekty", lambda: OknoZleceniodawcy(self, self.db).exec())
+        m.addSeparator()
+        m.addAction("Zabezpieczenia", lambda: OknoZabezpieczen(self, self.db).exec())
+        for k in ["mierniki", "wykonawcy", "obwody", "orzeczenia", "rodzaje", "szablony"]:
+            m.addAction(KARTOTEKI[k][0], lambda k=k: OknoKartoteki(self, self.db, k).exec())
+        m.addSeparator()
+        m.addAction("Alarmy – zbliżające się badania", lambda: OknoAlarmow(self, self.db).exec())
+        n = mb.addMenu("Narzędzia")
+        n.addAction("Kopia zapasowa bazy…", self.kopia)
+        n.addAction("Zmień lokalizację bazy…", self.zmien_baze)
+        n.addAction("Moje imię i nazwisko (Utworzony przez)…", self.uzytkownik)
+        p = mb.addMenu("Pomoc")
+        p.addAction("Sprawdź aktualizacje", self.aktualizacje)
+        p.addAction("O programie", lambda: QMessageBox.about(self, APP, f"{APP} {WERSJA}\nProtokoły z pomiarów elektrycznych.\n\nBaza: {self.db.sciezka}"))
+        tb = self.addToolBar("Kartoteki"); tb.setIconSize(QSize(28, 28)); tb.setToolButtonStyle(Qt.ToolButtonTextUnderIcon)
+        st = self.style()
+        for tekst, ik, slot in [("Kartoteka protokołów", QStyle.SP_FileDialogListView, lambda: self.karty.setCurrentIndex(0)),
+                                ("Zleceniodawcy i obiekty", QStyle.SP_DirHomeIcon, lambda: OknoZleceniodawcy(self, self.db).exec()),
+                                ("Zabezpieczenia", QStyle.SP_DriveHDIcon, lambda: OknoZabezpieczen(self, self.db).exec()),
+                                ("Mierniki", QStyle.SP_ComputerIcon, lambda: OknoKartoteki(self, self.db, "mierniki").exec()),
+                                ("Wykonawcy", QStyle.SP_DirOpenIcon, lambda: OknoKartoteki(self, self.db, "wykonawcy").exec()),
+                                ("Obwody", QStyle.SP_FileDialogDetailedView, lambda: OknoKartoteki(self, self.db, "obwody").exec()),
+                                ("Orzeczenia", QStyle.SP_MessageBoxInformation, lambda: OknoKartoteki(self, self.db, "orzeczenia").exec()),
+                                ("Szablony", QStyle.SP_FileDialogContentsView, lambda: OknoKartoteki(self, self.db, "szablony").exec()),
+                                ("Alarmy", QStyle.SP_MessageBoxWarning, lambda: OknoAlarmow(self, self.db).exec())]:
+            a = QAction(st.standardIcon(ik), tekst, self); a.triggered.connect(slot); tb.addAction(a)
+        self.karty = QTabWidget(); self.karty.setTabsClosable(True); self.karty.tabCloseRequested.connect(self.zamknij_idx)
+        self.lista = ListaProtokolow(self, self.db)
+        self.karty.addTab(self.lista, "Kartoteka protokołów")
+        self.karty.tabBar().setTabButton(0, self.karty.tabBar().ButtonPosition.RightSide, None)
+        self.setCentralWidget(self.karty)
+        self.statusBar().showMessage(f"Baza danych: {self.db.sciezka}")
+
+    def dodaj_karte(self, w, tytul):
+        i = self.karty.addTab(w, tytul); self.karty.setCurrentIndex(i)
+
+    def otworz_protokol(self, pid):
+        for i in range(self.karty.count()):
+            w = self.karty.widget(i)
+            if isinstance(w, EdycjaProtokolu) and w.pid == pid:
+                self.karty.setCurrentIndex(i); return
+        ed = EdycjaProtokolu(self, self.db, pid)
+        self.dodaj_karte(ed, ed.tytul_karty())
+
+    def odswiez_tytul(self, ed):
+        i = self.karty.indexOf(ed)
+        if i >= 0:
+            self.karty.setTabText(i, ed.tytul_karty())
+
+    def zamknij_idx(self, i):
+        if i > 0:
+            self.zamknij_karte(self.karty.widget(i))
+
+    def zamknij_karte(self, w):
+        if isinstance(w, EdycjaProtokolu) and not w.czy_mozna_zamknac():
+            return
+        i = self.karty.indexOf(w)
+        if i > 0:
+            self.karty.removeTab(i); w.deleteLater()
+
+    def zamknij_protokol(self, pid, pytaj_o_zapis=True):
+        for i in range(self.karty.count() - 1, 0, -1):
+            w = self.karty.widget(i)
+            if isinstance(w, EdycjaProtokolu) and w.pid == pid:
+                self.karty.removeTab(i); w.deleteLater()
+
+    def closeEvent(self, ev):
+        for i in range(self.karty.count() - 1, 0, -1):
+            w = self.karty.widget(i)
+            if isinstance(w, EdycjaProtokolu) and not w.czy_mozna_zamknac():
+                ev.ignore(); return
+        try:
+            self.auto_kopia()
+        except Exception:
+            pass
+        ev.accept()
+
+    def auto_kopia(self):
+        d = os.path.join(os.path.dirname(self.db.sciezka), "Kopie")
+        os.makedirs(d, exist_ok=True)
+        cel = os.path.join(d, "protokoly_" + datetime.date.today().isoformat() + ".db")
+        self.db.c.commit()
+        shutil.copy2(self.db.sciezka, cel)
+        kopie = sorted(f for f in os.listdir(d) if f.startswith("protokoly_"))
+        for f in kopie[:-30]:
+            os.remove(os.path.join(d, f))
+
+    def kopia(self):
+        s, _ = QFileDialog.getSaveFileName(self, "Kopia zapasowa", f"protokoly_kopia_{datetime.date.today()}.db", "Baza (*.db)")
+        if s:
+            self.db.c.commit(); shutil.copy2(self.db.sciezka, s)
+            QMessageBox.information(self, APP, "Kopia zapisana.")
+
+    def zmien_baze(self):
+        s, _ = QFileDialog.getSaveFileName(self, "Wskaż plik bazy (istniejący lub nowy)", self.db.sciezka, "Baza (*.db)",
+                                           options=QFileDialog.DontConfirmOverwrite)
+        if s:
+            if not os.path.exists(s) and pytaj(self, "Ten plik nie istnieje. Przenieść obecną bazę w to miejsce?\n(Nie = utwórz nową, pustą bazę)"):
+                self.db.c.commit(); shutil.copy2(self.db.sciezka, s)
+            self.ust["baza"] = s; zapisz_ustawienia(self.ust)
+            QMessageBox.information(self, APP, "Uruchom program ponownie, aby użyć nowej lokalizacji bazy.")
+
+    def uzytkownik(self):
+        t, ok = QInputDialog.getText(self, APP, "Imię i nazwisko (kolumna „Utworzony przez”):", text=self.ust.get("uzytkownik", ""))
+        if ok:
+            self.ust["uzytkownik"] = t.strip(); zapisz_ustawienia(self.ust)
+
+    def aktualizacje(self):
+        try:
+            req = urllib.request.Request(f"https://api.github.com/repos/{REPO}/releases/latest", headers={"User-Agent": "ProtokolyPomiarow"})
+            with urllib.request.urlopen(req, timeout=10) as r:
+                rel = json.load(r)
+            nazwa = rel.get("name") or rel.get("tag_name", "")
+            if pytaj(self, f"Najnowsze wydanie na GitHubie:\n{nazwa}\n\nTwoja wersja: {WERSJA}\n\nOtworzyć stronę pobierania?"):
+                webbrowser.open(rel.get("html_url", f"https://github.com/{REPO}/releases"))
+        except Exception as ex:
+            QMessageBox.warning(self, APP, f"Nie udało się sprawdzić aktualizacji.\n{ex}")
+
+
+def main():
+    app = QApplication(sys.argv)
+    app.setApplicationName(APP)
+    app.setStyle("Fusion")
+    f = app.font(); f.setPointSize(10); app.setFont(f)
+    ik = os.path.join(getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__))), "ikona.ico")
+    if os.path.exists(ik):
+        app.setWindowIcon(QIcon(ik))
+    w = Glowne(); w.show()
+    sys.exit(app.exec())
+
+
+if __name__ == "__main__":
+    main()
