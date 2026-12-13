@@ -2,15 +2,15 @@
 """Protokoły Pomiarów – program do protokołów z pomiarów elektrycznych (wzorowany na PROTON+)."""
 import os, sys, json, sqlite3, shutil, datetime, html, re, urllib.request, webbrowser, tempfile, subprocess, threading
 
-from PySide6.QtCore import Qt, QDate, QSize, QMarginsF, QObject, Signal, QTimer
+from PySide6.QtCore import Qt, QDate, QSize, QMarginsF, QObject, Signal, QTimer, QByteArray, QBuffer, QIODevice, QUrl
 from PySide6.QtGui import (QAction, QColor, QBrush, QFont, QTextDocument, QPageLayout, QPageSize, QKeySequence,
-                           QGuiApplication, QIcon)
+                           QGuiApplication, QIcon, QImage, QPixmap)
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QFormLayout, QSplitter,
     QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView, QPushButton, QToolButton, QLabel, QLineEdit,
     QComboBox, QDateEdit, QTextEdit, QPlainTextEdit, QTreeWidget, QTreeWidgetItem, QStackedWidget, QDialog,
     QDialogButtonBox, QMessageBox, QTabWidget, QMenu, QListWidget, QListWidgetItem, QGroupBox, QFileDialog,
-    QInputDialog, QDoubleSpinBox, QSpinBox, QCheckBox, QStyle, QToolBar, QSizePolicy, QFrame, QProgressDialog)
+    QInputDialog, QDoubleSpinBox, QSpinBox, QCheckBox, QStyle, QToolBar, QSizePolicy, QFrame, QProgressDialog, QAbstractItemDelegate)
 from PySide6.QtPrintSupport import QPrinter, QPrintPreviewDialog
 
 REPO = "bari12pl/ProtokolyPomiarow"
@@ -127,6 +127,8 @@ class Baza:
             c.execute("ALTER TABLE obwody ADD COLUMN typy TEXT")
         if "domyslny" not in self.kolumny("wykonawcy"):
             c.execute("ALTER TABLE wykonawcy ADD COLUMN domyslny INTEGER DEFAULT 0")
+        if "pieczatka" not in self.kolumny("wykonawcy"):
+            c.execute("ALTER TABLE wykonawcy ADD COLUMN pieczatka BLOB")
         if "opcje_druku" not in self.kolumny("protokoly"):
             c.execute("ALTER TABLE protokoly ADD COLUMN opcje_druku TEXT")
         c.execute("CREATE TABLE IF NOT EXISTS wyk_mierniki(wyk_id INTEGER, miernik_id INTEGER)")
@@ -696,6 +698,15 @@ class EdycjaWykonawcy(QDialog):
         self.dom.setChecked(bool(r.get("domyslny")))
         f.addRow(self.dom)
         lay.addLayout(f)
+        g = QGroupBox("Pieczątka (obraz z pliku: skan lub zdjęcie, najlepiej PNG z przezroczystym tłem)"); gl = QHBoxLayout(g)
+        self.pieczatka = r.get("pieczatka")
+        self.podglad_p = QLabel(); self.podglad_p.setFixedSize(260, 110); self.podglad_p.setAlignment(Qt.AlignCenter)
+        self.podglad_p.setStyleSheet("border:1px solid #bbb; background:white")
+        gl.addWidget(self.podglad_p)
+        v = QVBoxLayout(); v.addWidget(btn("Wybierz plik…", self.wybierz_pieczatke)); v.addWidget(btn("Usuń pieczątkę", self.usun_pieczatke)); v.addStretch()
+        gl.addLayout(v); gl.addStretch()
+        lay.addWidget(g)
+        self.pokaz_pieczatke()
         lay.addWidget(QLabel("<b>Mierniki tego pomiarowca</b> (dodawane do protokołu razem z nim):"))
         self.lm = QListWidget()
         mam = {x["miernik_id"] for x in db.q("SELECT miernik_id FROM wyk_mierniki WHERE wyk_id=?", (wid,))} if wid else set()
@@ -708,6 +719,29 @@ class EdycjaWykonawcy(QDialog):
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.accepted.connect(self.zapisz); bb.rejected.connect(self.reject); lay.addWidget(bb)
 
+    def pokaz_pieczatke(self):
+        if self.pieczatka:
+            im = QImage.fromData(bytes(self.pieczatka))
+            self.podglad_p.setPixmap(QPixmap.fromImage(im).scaled(250, 100, Qt.KeepAspectRatio, Qt.SmoothTransformation))
+        else:
+            self.podglad_p.setPixmap(QPixmap()); self.podglad_p.setText("brak pieczątki")
+
+    def wybierz_pieczatke(self):
+        p, _ = QFileDialog.getOpenFileName(self, "Wybierz plik z pieczątką", os.path.expanduser("~"),
+                                           "Obrazy (*.png *.jpg *.jpeg *.bmp *.gif *.tif *.tiff)")
+        if not p:
+            return
+        im = QImage(p)
+        if im.isNull():
+            QMessageBox.warning(self, APP, "Nie udało się wczytać obrazu."); return
+        if im.width() > 1200:
+            im = im.scaledToWidth(1200, Qt.SmoothTransformation)
+        ba = QByteArray(); buf = QBuffer(ba); buf.open(QIODevice.WriteOnly); im.save(buf, "PNG")
+        self.pieczatka = bytes(ba); self.pokaz_pieczatke()
+
+    def usun_pieczatke(self):
+        self.pieczatka = None; self.pokaz_pieczatke()
+
     def zapisz(self):
         w = {k: e.text().strip() for k, e in self.ed.items()}
         if not w["nazwisko"]:
@@ -718,6 +752,7 @@ class EdycjaWykonawcy(QDialog):
         else:
             self.wid = self.db.x("INSERT INTO wykonawcy(nazwisko,funkcja,swiad_e,swiad_d,domyslny) VALUES(?,?,?,?,?)",
                                  (w["nazwisko"], w["funkcja"], w["swiad_e"], w["swiad_d"], int(self.dom.isChecked())))
+        self.db.c.execute("UPDATE wykonawcy SET pieczatka=? WHERE id=?", (self.pieczatka, self.wid))
         self.db.c.execute("DELETE FROM wyk_mierniki WHERE wyk_id=?", (self.wid,))
         for i in range(self.lm.count()):
             it = self.lm.item(i)
@@ -1314,6 +1349,66 @@ class PanelPomieszczenie(QWidget):
             self.ed.odswiez_etykiety(); self.ed.zmieniono()
 
 
+class TabelaPomiarow(QTableWidget):
+    """Po wpisaniu wartości Enter przechodzi do tej samej kolumny w następnym pomiarze."""
+    def __init__(self, panel):
+        super().__init__()
+        self.panel = panel
+
+    def closeEditor(self, editor, hint):
+        r, c = self.currentRow(), self.currentColumn()
+        super().closeEditor(editor, hint)
+        if hint in (QAbstractItemDelegate.SubmitModelCache, QAbstractItemDelegate.EditNextItem) and self.panel.enter_w_dol.isChecked():
+            QTimer.singleShot(0, lambda: self.panel.nastepny(r, c))
+
+
+class KreatorWierszy(QDialog):
+    def __init__(self, panel):
+        super().__init__(panel)
+        self.panel, db, typ = panel, panel.ed.db, panel.w["typ"]
+        self.setWindowTitle(f"Kreator wierszy – {typ}")
+        self.resize(820, 620)
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("Zaznacz grupy (pomieszczenia) i obwody. Dla każdej grupy powstaną wiersze z zaznaczonymi obwodami.\n"
+                             "Wyniki pomiarów wpisujesz potem sam w tabeli (Enter przechodzi w dół)."))
+        h = QHBoxLayout()
+        g1 = QGroupBox("Grupy"); l1 = QVBoxLayout(g1)
+        self.lg = QListWidget()
+        it = QListWidgetItem("(bez grupy)"); it.setFlags(it.flags() | Qt.ItemIsUserCheckable); it.setCheckState(Qt.Unchecked); self.lg.addItem(it)
+        for r in db.q("SELECT nazwa, typy FROM obwody ORDER BY nazwa COLLATE NOCASE"):
+            if "GRUPA" in (r["typy"] or "").split(","):
+                it = QListWidgetItem(r["nazwa"]); it.setFlags(it.flags() | Qt.ItemIsUserCheckable); it.setCheckState(Qt.Unchecked); self.lg.addItem(it)
+        l1.addWidget(self.lg); h.addWidget(g1)
+        g2 = QGroupBox("Obwody w każdej grupie"); l2 = QVBoxLayout(g2)
+        self.lo = QListWidget()
+        for r in db.q("SELECT nazwa, typy FROM obwody ORDER BY nazwa COLLATE NOCASE"):
+            t = [x for x in (r["typy"] or "").split(",") if x]
+            if "GRUPA" in t or (t and typ not in t):
+                continue
+            it = QListWidgetItem(r["nazwa"]); it.setFlags(it.flags() | Qt.ItemIsUserCheckable); it.setCheckState(Qt.Unchecked); self.lo.addItem(it)
+        l2.addWidget(self.lo); h.addWidget(g2)
+        lay.addLayout(h)
+        self.zab = None
+        if typ == "SWZ":
+            hz = QHBoxLayout()
+            self.lz = QLabel("Zabezpieczenie: (nie wybrano – możesz uzupełnić później)")
+            hz.addWidget(self.lz); hz.addWidget(btn("Wybierz zabezpieczenie…", self.wybierz_zab)); hz.addStretch()
+            lay.addLayout(hz)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("Utwórz wiersze")
+        bb.accepted.connect(self.accept); bb.rejected.connect(self.reject); lay.addWidget(bb)
+
+    def wybierz_zab(self):
+        d = OknoZabezpieczen(self, self.panel.ed.db, wybor="N")
+        if d.exec() and d.wynik:
+            self.zab = d.wynik
+            n, i_n, ta, ia = d.wynik
+            self.lz.setText(f"Zabezpieczenie: {n}, In {fmt(i_n)} A, ta {fmt(ta)} s, Ia {fmt(ia)} A")
+
+    def zaznaczone(self, lw):
+        return [lw.item(i).text() for i in range(lw.count()) if lw.item(i).checkState() == Qt.Checked]
+
+
 class PanelTabeli(QWidget):
     def __init__(self, ed):
         super().__init__()
@@ -1327,18 +1422,21 @@ class PanelTabeli(QWidget):
         for tekst, slot, ik in [("Pomiar", self.dodaj_pomiar, QStyle.SP_FileIcon), ("Grupa", self.dodaj_grupe, QStyle.SP_DirIcon),
                                 ("Kopiuj wiersz", self.kopiuj, None), ("Usuń", self.usun, QStyle.SP_TrashIcon),
                                 ("W górę", lambda: self.przesun(-1), QStyle.SP_ArrowUp),
-                                ("W dół", lambda: self.przesun(1), QStyle.SP_ArrowDown)]:
+                                ("W dół", lambda: self.przesun(1), QStyle.SP_ArrowDown),
+                                ("Kreator…", self.kreator, QStyle.SP_FileDialogNewFolder)]:
             tb.addWidget(btn(tekst, slot, ik))
         tb.addStretch()
+        self.enter_w_dol = QCheckBox("Enter → następny wiersz"); self.enter_w_dol.setChecked(True)
+        tb.addWidget(self.enter_w_dol)
         lay.addLayout(tb)
-        self.t = QTableWidget()
+        self.t = TabelaPomiarow(self)
         self.t.setSelectionBehavior(QAbstractItemView.SelectItems)
         self.t.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed | QAbstractItemView.AnyKeyPressed)
         self.t.cellChanged.connect(self.zmiana_komorki)
         self.t.cellDoubleClicked.connect(self.dwuklik)
         lay.addWidget(self.t)
-        lay.addWidget(QLabel("Dwuklik na „Nazwa obwodu” lub „Typ” otwiera okno wyboru. Liczby można wpisywać z przecinkiem. "
-                             "Szare kolumny liczą się same. Wiersz z oceną „Nie” jest czerwony."))
+        lay.addWidget(QLabel("Dwuklik na „Nazwa obwodu” lub „Typ” otwiera okno wyboru. Wynik zacznij po prostu pisać – Enter zapisze go "
+                             "i przejdzie niżej. Liczby można wpisywać z przecinkiem. Szare kolumny liczą się same, ocena „Nie” jest czerwona."))
         self.par_ed = {}
         self.blok = False
 
@@ -1480,6 +1578,46 @@ class PanelTabeli(QWidget):
 
     def wiersz_akt(self):
         return self.t.currentRow()
+
+    def nastepny(self, r, c):
+        """Przejdź do tej samej kolumny w następnym wierszu pomiaru i otwórz edycję."""
+        w = self.w["wiersze"]
+        for i in range(r + 1, len(w)):
+            if w[i]["rodzaj"] == "P":
+                self.t.setCurrentCell(i, c)
+                it = self.t.item(i, c)
+                if it and it.flags() & Qt.ItemIsEditable:
+                    self.t.editItem(it)
+                return
+
+    def kreator(self):
+        d = KreatorWierszy(self)
+        if not d.exec():
+            return
+        grupy, obw = d.zaznaczone(d.lg), d.zaznaczone(d.lo)
+        if not obw:
+            QMessageBox.information(self, APP, "Nie zaznaczono żadnego obwodu."); return
+        if not grupy:
+            grupy = ["(bez grupy)"]
+        nowe = []
+        for g in grupy:
+            if g != "(bez grupy)":
+                nowe.append({"rodzaj": "G", "dane": {"nazwa": g}})
+            for o in obw:
+                dane = {"nazwa": o}
+                if d.zab:
+                    n, i_n, ta, ia = d.zab
+                    dane.update({"typ": n, "In": i_n, "ta": ta, "Ia": ia})
+                nowe.append({"rodzaj": "P", "dane": dane})
+        i = self.wiersz_akt()
+        poz = i + 1 if i >= 0 else len(self.w["wiersze"])
+        self.w["wiersze"][poz:poz] = nowe
+        self.wypelnij(); self.ed.zmieniono(); self.ed.odswiez_etykiety()
+        # ustaw kursor na pierwszej kolumnie z wynikiem do wpisania
+        kol = TYPY[self.w["typ"]]["kol"]
+        cel = next((j for j, k in enumerate(kol, 1) if k[2] == "n" and k[0] not in ("In", "Ia", "ta")), 2)
+        pierwszy = next(j for j in range(poz, poz + len(nowe)) if self.w["wiersze"][j]["rodzaj"] == "P")
+        self.t.setCurrentCell(pierwszy, cel); self.t.setFocus()
 
     def nowy_wiersz(self, rodzaj):
         d = {}
@@ -2015,8 +2153,11 @@ def html_protokolu(db, pid):
     for o, t in tabele:
         if t["typ"] not in typy_uzyte and any(r["rodzaj"] == "P" for r in t["wiersze"]):
             typy_uzyte.append(t["typ"])
-    wyk = [r["nazwisko"] for r in db.q("""SELECT w.nazwisko FROM prot_wykonawcy p JOIN wykonawcy w ON w.id=p.wykonawca_id
-                                           WHERE p.prot_id=? ORDER BY p.poz""", (pid,))]
+    wyk_r = db.q("""SELECT w.id, w.nazwisko, w.pieczatka IS NOT NULL AS ma FROM prot_wykonawcy p JOIN wykonawcy w ON w.id=p.wykonawca_id
+                     WHERE p.prot_id=? ORDER BY p.poz""", (pid,))
+    wyk = [r["nazwisko"] for r in wyk_r]
+    pieczatki = "".join(f'<img src="pieczatka_{r["id"]}" width="190">&nbsp;&nbsp;&nbsp;' for r in wyk_r if r["ma"]) \
+        if opcje_druku(db.q1("SELECT opcje_druku FROM protokoly WHERE id=?", (pid,)))["pieczatki"] else ""
     mier = db.q("""SELECT m.* FROM prot_mierniki p JOIN mierniki m ON m.id=p.miernik_id WHERE p.prot_id=? ORDER BY p.poz""", (pid,))
     dok = db.q("SELECT * FROM prot_dokumenty WHERE prot_id=? ORDER BY poz", (pid,))
     css = """<style>
@@ -2044,6 +2185,8 @@ def html_protokolu(db, pid):
              f'<td>{e(p["data_bad"])}</td></tr><tr><td>Rodzaj pomiarów:</td><td>{e(p["rodzaj"])}</td></tr></table><br><br>')
     h.append(f'<p style="font-size:16pt; margin-left:40px">Data następnych pomiarów<br>&nbsp;&nbsp;Nie później niż {e(p["nastepne"])}</p><br>')
     h.append(f'<p style="font-size:16pt; margin-left:40px">Pomiary wykonali<br>' + "<br>".join(e(x) for x in wyk) + "</p>")
+    if pieczatki:
+        h.append(f'<p style="margin-left:40px">{pieczatki}</p>')
     # --- spis treści + nagłówek
     h.append('<p style="page-break-before:always"></p>')
     h.append(f'<p style="text-align:right">Data dokumentu: {e(p["data_prot"])}</p>')
@@ -2065,6 +2208,8 @@ def html_protokolu(db, pid):
         h.append("<p><b>Uwagi do pomiarów:</b><br>" + e(p["uwagi"]).replace("\n", "<br>") + "</p>")
     h.append(f'<p><b>Data następnych badań:</b> nie później niż {e(p["nastepne"])}</p>')
     h.append("<p><b>Wykonawcy pomiarów:</b> " + ", ".join(e(x) for x in wyk) + "</p>")
+    if pieczatki:
+        h.append(f"<p>{pieczatki}</p>")
     # --- wyniki
     h.append('<h2 style="page-break-before:always">3. Wyniki pomiarów</h2>')
     op = opcje_druku(p)
@@ -2137,7 +2282,7 @@ def html_protokolu(db, pid):
     return "".join(h)
 
 
-DRUK_DOMYSLNY = {"kolejnosc": "pomieszczenia", "strona_pom": False, "strona_typ": False}
+DRUK_DOMYSLNY = {"kolejnosc": "pomieszczenia", "strona_pom": False, "strona_typ": False, "pieczatki": True}
 
 
 def opcje_druku(p):
@@ -2163,18 +2308,24 @@ class DialogOpcjiDruku(QDialog):
         self.c1 = QCheckBox("Każde pomieszczenie od nowej strony"); self.c1.setChecked(op["strona_pom"])
         self.c2 = QCheckBox("Każdy rodzaj pomiaru od nowej strony (np. SWZ – strona, RI-TNS – następna strona)"); self.c2.setChecked(op["strona_typ"])
         gl.addWidget(self.c1); gl.addWidget(self.c2); lay.addWidget(g)
+        self.c3 = QCheckBox("Drukuj pieczątki pomiarowców (strona tytułowa i „Uwagi oraz wnioski”)"); self.c3.setChecked(op["pieczatki"])
+        lay.addWidget(self.c3)
         self.dom = QCheckBox("Zapamiętaj jako domyślne dla nowych protokołów"); lay.addWidget(self.dom)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel); bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
         lay.addWidget(bb)
 
     def wynik(self):
         return {"kolejnosc": "rodzaje" if self.r2.isChecked() else "pomieszczenia",
-                "strona_pom": self.c1.isChecked(), "strona_typ": self.c2.isChecked()}
+                "strona_pom": self.c1.isChecked(), "strona_typ": self.c2.isChecked(), "pieczatki": self.c3.isChecked()}
 
 
 def dokument(db, pids):
     doc = QTextDocument()
     doc.setDefaultFont(QFont("Arial", 9))
+    for r in db.q("SELECT id, pieczatka FROM wykonawcy WHERE pieczatka IS NOT NULL"):
+        im = QImage.fromData(bytes(r["pieczatka"]))
+        if not im.isNull():
+            doc.addResource(QTextDocument.ImageResource, QUrl(f"pieczatka_{r['id']}"), im)
     doc.setHtml('<p style="page-break-before:always"></p>'.join(html_protokolu(db, p) for p in pids))
     return doc
 
