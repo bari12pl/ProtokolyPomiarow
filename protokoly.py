@@ -1838,8 +1838,7 @@ class DialogUstawieniaGeneratoraRI(QDialog):
 
         g1 = QGroupBox("Wartość bazowa")
         f1 = QGridLayout(g1)
-        lbl1 = QLabel("Wartość bazowa określa poziom wokół której będą generowane
-wartości losowe [MΩ]:")
+        lbl1 = QLabel("Wartość bazowa określa poziom wokół której będą generowane\nwartości losowe [MΩ]:")
         lbl1.setWordWrap(True)
         self.baza = QDoubleSpinBox()
         self.baza.setRange(1.0, 999999.0)
@@ -1856,8 +1855,7 @@ wartości losowe [MΩ]:")
 
         g2 = QGroupBox("Zakres procentowy")
         f2 = QGridLayout(g2)
-        lbl2 = QLabel("Zakres procentowy wyraża o ile procent maksymalnie
-wygenerowana wartość może być większa lub mniejsza od wartości bazowej [%]:")
+        lbl2 = QLabel("Zakres procentowy wyraża o ile procent maksymalnie\nwygenerowana wartość może być większa lub mniejsza od wartości bazowej [%]:")
         lbl2.setWordWrap(True)
         self.procent = QDoubleSpinBox()
         self.procent.setRange(0.0, 95.0)
