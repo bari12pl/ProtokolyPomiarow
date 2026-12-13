@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.21"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.24"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -113,6 +113,57 @@ AKTY = """Akty prawne i dokumenty normalizacyjne
 (Sprawdź aktualność wydań i uzupełnij według potrzeb – Kartoteki → Szablony.)"""
 
 
+# Rodzaje dokumentów dodatkowych (normy) – do czego się odnoszą
+RODZ_DOK = [("Ogólne (wszystkie pomiary)", ""),
+            ("SWZ – samoczynne wyłączenie zasilania", "SWZ"),
+            ("RI – rezystancja izolacji", "RI-"),
+            ("RCD – wyłączniki różnicowoprądowe", "RCD"),
+            ("Ciągłość przewodów ochronnych i uziemienia", "POCHR,UZIOM"),
+            ("Instalacja piorunochronna", "ODGR"),
+            ("Oględziny", "OGL")]
+
+
+def kody_dok(etykieta):
+    return [k for k in dict(RODZ_DOK).get(etykieta or "", "").split(",") if k]
+
+
+NORMY_2026 = [
+ ("Akty prawne i normy – ogólne", "Ogólne (wszystkie pomiary)", True, """- Ustawa z dnia 7 lipca 1994 r. – Prawo budowlane (Dz. U. z 2026 r. poz. 524 z późn. zm.) – art. 62 (kontrole okresowe obiektów budowlanych)
+- Ustawa z dnia 10 kwietnia 1997 r. – Prawo energetyczne (Dz. U. z 2026 r. poz. 43 z późn. zm.)
+- Rozporządzenie Ministra Finansów i Gospodarki z dnia 20 listopada 2026 r. w sprawie warunków technicznych, jakim powinny odpowiadać budynki i ich usytuowanie, oraz warunków technicznych użytkowania budynków mieszkalnych (Dz. U. z 2026 r. poz. 1579)
+- Rozporządzenie Ministra Klimatu i Środowiska z dnia 1 lipca 2022 r. w sprawie szczegółowych zasad stwierdzania posiadania kwalifikacji przez osoby zajmujące się eksploatacją urządzeń, instalacji i sieci (Dz. U. z 2022 r. poz. 1392)
+- PN-HD 60364-1:2010 Instalacje elektryczne niskiego napięcia – Część 1: Wymagania podstawowe, ustalanie ogólnych charakterystyk, definicje
+- PN-HD 60364-6:2016-07 Instalacje elektryczne niskiego napięcia – Część 6: Sprawdzanie
+- PN-EN 61557-1 Bezpieczeństwo elektryczne w niskonapięciowych sieciach elektroenergetycznych o napięciach przemiennych do 1000 V i stałych do 1500 V – Urządzenia przeznaczone do sprawdzania, pomiarów lub monitorowania środków ochronnych – Część 1: Wymagania ogólne"""),
+ ("Normy – SWZ (samoczynne wyłączenie zasilania)", "SWZ – samoczynne wyłączenie zasilania", False, """- PN-HD 60364-4-41:2017-09 Instalacje elektryczne niskiego napięcia – Część 4-41: Ochrona dla zapewnienia bezpieczeństwa – Ochrona przed porażeniem elektrycznym
+- PN-HD 60364-6:2016-07 Instalacje elektryczne niskiego napięcia – Część 6: Sprawdzanie (pomiar impedancji pętli zwarcia)
+- PN-EN 61557-3 … Część 3: Impedancja pętli zwarcia
+- PN-EN 60898-1 Sprzęt elektroinstalacyjny – Wyłączniki do zabezpieczeń przetężeniowych instalacji domowych i podobnych
+- PN-EN 60269-1 Bezpieczniki topikowe niskonapięciowe – Część 1: Wymagania ogólne"""),
+ ("Normy – RI (rezystancja izolacji)", "RI – rezystancja izolacji", False, """- PN-HD 60364-6:2016-07 Instalacje elektryczne niskiego napięcia – Część 6: Sprawdzanie (rezystancja izolacji instalacji elektrycznej)
+- PN-HD 60364-4-41:2017-09 Instalacje elektryczne niskiego napięcia – Część 4-41: Ochrona dla zapewnienia bezpieczeństwa – Ochrona przed porażeniem elektrycznym
+- PN-EN 61557-2 … Część 2: Rezystancja izolacji"""),
+ ("Normy – RCD (wyłączniki różnicowoprądowe)", "RCD – wyłączniki różnicowoprądowe", False, """- PN-HD 60364-4-41:2017-09 Instalacje elektryczne niskiego napięcia – Część 4-41: Ochrona dla zapewnienia bezpieczeństwa – Ochrona przed porażeniem elektrycznym
+- PN-HD 60364-6:2016-07 Instalacje elektryczne niskiego napięcia – Część 6: Sprawdzanie (sprawdzanie skuteczności wyłączników RCD)
+- PN-EN 61557-6 … Część 6: Skuteczność zabezpieczeń różnicowoprądowych (RCD) w sieciach TT, TN i IT
+- PN-EN 61008-1 Wyłączniki różnicowoprądowe bez wbudowanego zabezpieczenia nadprądowego (RCCB)
+- PN-EN 61009-1 Wyłączniki różnicowoprądowe z wbudowanym zabezpieczeniem nadprądowym (RCBO)"""),
+ ("Normy – ciągłość przewodów ochronnych i uziemienia", "Ciągłość przewodów ochronnych i uziemienia", False, """- PN-HD 60364-5-54:2011 Instalacje elektryczne niskiego napięcia – Część 5-54: Dobór i montaż wyposażenia elektrycznego – Układy uziemiające i przewody ochronne
+- PN-HD 60364-6:2016-07 Instalacje elektryczne niskiego napięcia – Część 6: Sprawdzanie (ciągłość przewodów, rezystancja uziemienia)
+- PN-EN 61557-4 … Część 4: Rezystancja przewodów uziemiających, ochronnych i wyrównawczych
+- PN-EN 61557-5 … Część 5: Rezystancja uziemienia"""),
+ ("Normy – instalacja piorunochronna", "Instalacja piorunochronna", False, """- PN-EN 62305-1:2011 Ochrona odgromowa – Część 1: Zasady ogólne
+- PN-EN 62305-2:2012 Ochrona odgromowa – Część 2: Zarządzanie ryzykiem
+- PN-EN 62305-3:2011 Ochrona odgromowa – Część 3: Uszkodzenia fizyczne obiektów i zagrożenie życia
+- PN-EN 62305-4:2011 Ochrona odgromowa – Część 4: Urządzenia elektryczne i elektroniczne w obiektach
+- (nowe wydania PN-EN IEC 62305-1…4:2025 – gdy instalacja była projektowana według nich)
+- PN-EN 61557-5 … Część 5: Rezystancja uziemienia"""),
+ ("Normy – oględziny", "Oględziny", False, """- PN-HD 60364-6:2016-07 Instalacje elektryczne niskiego napięcia – Część 6: Sprawdzanie (oględziny)
+- PN-HD 60364-4-41:2017-09 Instalacje elektryczne niskiego napięcia – Część 4-41: Ochrona przed porażeniem elektrycznym
+- PN-HD 60364-5-51:2011 Instalacje elektryczne w obiektach budowlanych – Część 5-51: Dobór i montaż wyposażenia elektrycznego – Postanowienia ogólne"""),
+]
+
+
 class Baza:
     def __init__(self, sciezka):
         self.sciezka = sciezka
@@ -151,6 +202,19 @@ class Baza:
                     zid = c.execute("INSERT INTO zabezpieczenia(rodzaj,nazwa,producent,charakterystyka) VALUES('N',?,?,?)",
                                     (nazwa, prod, ch)).lastrowid
                     self.ustaw_charakterystyke(zid, ch, commit=False)
+        for tab in ("szablony", "prot_dokumenty"):
+            if "typy" not in self.kolumny(tab):
+                c.execute(f"ALTER TABLE {tab} ADD COLUMN typy TEXT")
+        if "domyslny" not in self.kolumny("szablony"):
+            c.execute("ALTER TABLE szablony ADD COLUMN domyslny INTEGER DEFAULT 0")
+        if not self.q1("SELECT 1 FROM meta WHERE klucz='normy_2026'"):
+            # stary, ogólny szablon zostaje (jeśli go zmieniałeś) – ale nie jest już domyślny
+            for tyt, rodz, dom, tresc in NORMY_2026:
+                if not self.q1("SELECT 1 FROM szablony WHERE tytul=?", (tyt,)):
+                    c.execute("INSERT INTO szablony(tytul,tresc,typy,domyslny) VALUES(?,?,?,?)", (tyt, tresc, rodz, 1 if dom else 0))
+            # stary ogólny szablon (z nieaktualnymi warunkami technicznymi z 2002 r.) – usuwany, jeśli nie był zmieniany
+            c.execute("DELETE FROM szablony WHERE tytul='Akty prawne i dokumenty normalizacyjne' AND tresc=?", (AKTY,))
+            c.execute("INSERT INTO meta VALUES('normy_2026','1')")
         if not self.q1("SELECT 1 FROM meta WHERE klucz='nazwy_v3'"):
             # ujednolicenie nazw: "S301B", "S201-B" -> "S301 B", "S201 B"; F&F po Legrandzie
             for z in self.q("SELECT id, nazwa FROM zabezpieczenia WHERE rodzaj='N'"):
@@ -839,7 +903,7 @@ KARTOTEKI = {
     "obwody": ("Nazwy obwodów", "obwody", [("Nazwa obwodu", "nazwa", "s")]),
     "orzeczenia": ("Orzeczenia", "orzeczenia", [("Orzeczenie", "tekst", "s")]),
     "rodzaje": ("Rodzaje protokołów", "rodzaje", [("Rodzaj", "nazwa", "s")]),
-    "szablony": ("Szablony dokumentów", "szablony", [("Tytuł", "tytul", "s"), ("Treść", "tresc", "txt")]),
+    "szablony": ("Szablony dokumentów (normy)", "szablony", [("Tytuł", "tytul", "s"), ("Dotyczy pomiarów", "typy", [r for r, _ in RODZ_DOK]), ("Treść", "tresc", "txt")]),
 }
 
 POLA_WYK = [("Imię i nazwisko", "nazwisko", "s"), ("Funkcja", "funkcja", "s"),
@@ -2005,74 +2069,203 @@ class PanelUwagi(QWidget):
             db.c.execute("INSERT INTO prot_wykonawcy VALUES(?,?,?)", (pid, w, i))
 
 
+def tekst_z_pliku(p):
+    """Tekst z pliku .txt lub .docx (same akapity)."""
+    if p.lower().endswith(".docx"):
+        import zipfile
+        with zipfile.ZipFile(p) as z:
+            x = z.read("word/document.xml").decode("utf-8")
+        akap = []
+        for par in re.findall(r"<w:p[ >].*?</w:p>", x, re.S):
+            t = "".join(re.findall(r"<w:t[^>]*>(.*?)</w:t>", par, re.S))
+            akap.append(html.unescape(t))
+        return "\n".join(akap).strip()
+    for kod in ("utf-8-sig", "cp1250", "latin-1"):
+        try:
+            with open(p, encoding=kod) as f:
+                return f.read().strip()
+        except UnicodeDecodeError:
+            continue
+    return ""
+
+
+class DialogDomyslnychDok(QDialog):
+    """Które szablony trafiają automatycznie do każdego nowego protokołu."""
+    def __init__(self, rodzic, db):
+        super().__init__(rodzic)
+        self.db = db
+        self.setWindowTitle("Dokumenty domyślne dla nowych protokołów")
+        self.resize(560, 420)
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("Zaznacz dokumenty (normy), które mają być dodawane do <b>każdego nowego protokołu</b>:"))
+        self.l = QListWidget()
+        for r in db.q("SELECT * FROM szablony ORDER BY id"):
+            it = QListWidgetItem(r["tytul"] + (f"   [{r['typy']}]" if r["typy"] else ""))
+            it.setData(Qt.UserRole, r["id"]); it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+            it.setCheckState(Qt.Checked if r["domyslny"] else Qt.Unchecked)
+            self.l.addItem(it)
+        lay.addWidget(self.l)
+        h = QHBoxLayout()
+        h.addWidget(btn("Dodaj nowy szablon z pliku…", self.z_pliku, QStyle.SP_DialogOpenButton)); h.addStretch()
+        lay.addLayout(h)
+        lay.addWidget(QLabel("Szablony edytujesz w menu Kartoteki → Szablony."))
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.zapisz); bb.rejected.connect(self.reject); lay.addWidget(bb)
+
+    def z_pliku(self):
+        p, _ = QFileDialog.getOpenFileName(self, "Wybierz plik z treścią", os.path.expanduser("~"), "Tekst lub Word (*.txt *.docx)")
+        if not p:
+            return
+        tresc = tekst_z_pliku(p)
+        tyt = os.path.splitext(os.path.basename(p))[0]
+        nid = self.db.x("INSERT INTO szablony(tytul,tresc,typy,domyslny) VALUES(?,?,?,1)", (tyt, tresc, RODZ_DOK[0][0]))
+        it = QListWidgetItem(tyt); it.setData(Qt.UserRole, nid); it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+        it.setCheckState(Qt.Checked); self.l.addItem(it)
+
+    def zapisz(self):
+        for i in range(self.l.count()):
+            it = self.l.item(i)
+            self.db.c.execute("UPDATE szablony SET domyslny=? WHERE id=?", (1 if it.checkState() == Qt.Checked else 0, it.data(Qt.UserRole)))
+        self.db.c.commit()
+        self.accept()
+
+
 class PanelDokumenty(QWidget):
     def __init__(self, ed):
         super().__init__()
         self.ed = ed
         lay = QVBoxLayout(self)
         h = QHBoxLayout()
-        h.addWidget(btn("Dodaj z szablonu…", self.z_szablonu, QStyle.SP_FileIcon)); h.addWidget(btn("Dodaj pusty", self.pusty))
+        h.addWidget(btn("Dodaj z szablonu…", self.z_szablonu, QStyle.SP_FileIcon))
+        h.addWidget(btn("Dobierz normy do pomiarów", self.dobierz))
+        h.addWidget(btn("Wczytaj z pliku…", self.z_pliku, QStyle.SP_DialogOpenButton))
+        h.addWidget(btn("Dodaj pusty", self.pusty))
         h.addWidget(btn("Usuń", self.usun, QStyle.SP_TrashIcon)); h.addStretch()
+        lay.addLayout(h)
+        h = QHBoxLayout()
+        h.addWidget(btn("W górę", lambda: self.przesun(-1), QStyle.SP_ArrowUp)); h.addWidget(btn("W dół", lambda: self.przesun(1), QStyle.SP_ArrowDown))
+        h.addWidget(btn("Zapisz jako szablon", self.jako_szablon))
+        h.addWidget(btn("Domyślne dla nowych protokołów…", self.domyslne))
+        h.addStretch()
         lay.addLayout(h)
         sp = QSplitter(Qt.Horizontal)
         self.lista = QListWidget(); self.lista.currentRowChanged.connect(self.pokaz)
         sp.addWidget(self.lista)
         p = QWidget(); pl = QVBoxLayout(p); pl.setContentsMargins(0, 0, 0, 0)
         self.tyt = QLineEdit(); self.tres = QPlainTextEdit()
-        pl.addWidget(QLabel("Tytuł")); pl.addWidget(self.tyt); pl.addWidget(QLabel("Treść (drukowana na końcu protokołu)")); pl.addWidget(self.tres)
-        sp.addWidget(p); sp.setSizes([250, 750])
+        self.rodz = QComboBox(); self.rodz.addItems([r for r, _ in RODZ_DOK])
+        pl.addWidget(QLabel("Tytuł")); pl.addWidget(self.tyt)
+        pl.addWidget(QLabel("Dotyczy pomiarów")); pl.addWidget(self.rodz)
+        pl.addWidget(QLabel("Treść (gdzie się drukuje – ustawisz w „Opcje wydruku…”)")); pl.addWidget(self.tres)
+        sp.addWidget(p); sp.setSizes([280, 720])
         lay.addWidget(sp)
         self.dok = []
         self.tyt.textEdited.connect(self.zmiana); self.tres.textChanged.connect(self.zmiana)
+        self.rodz.currentTextChanged.connect(self.zmiana)
         self.akt = -1
 
     def laduj(self, pid):
-        self.dok = [dict(tytul=r["tytul"], tresc=r["tresc"]) for r in self.ed.db.q("SELECT * FROM prot_dokumenty WHERE prot_id=? ORDER BY poz", (pid,))]
+        self.dok = [dict(tytul=r["tytul"], tresc=r["tresc"], typy=r["typy"] or "")
+                    for r in self.ed.db.q("SELECT * FROM prot_dokumenty WHERE prot_id=? ORDER BY poz", (pid,))]
         self.odswiez()
 
-    def odswiez(self):
+    def odswiez(self, wybierz=0):
         self.lista.blockSignals(True); self.lista.clear()
         for d in self.dok:
             self.lista.addItem(d["tytul"])
         self.lista.blockSignals(False)
         self.akt = -1
         if self.dok:
-            self.lista.setCurrentRow(0); self.pokaz(0)
+            wybierz = max(0, min(wybierz, len(self.dok) - 1))
+            self.lista.setCurrentRow(wybierz); self.pokaz(wybierz)
         else:
             self.tyt.clear(); self.tres.clear()
 
     def pokaz(self, i):
         self.akt = -1
         if 0 <= i < len(self.dok):
-            self.tyt.setText(self.dok[i]["tytul"]); self.tres.blockSignals(True); self.tres.setPlainText(self.dok[i]["tresc"]); self.tres.blockSignals(False)
+            d = self.dok[i]
+            self.tyt.setText(d["tytul"])
+            self.rodz.blockSignals(True); self.rodz.setCurrentText(d.get("typy") or RODZ_DOK[0][0]); self.rodz.blockSignals(False)
+            self.tres.blockSignals(True); self.tres.setPlainText(d["tresc"]); self.tres.blockSignals(False)
             self.akt = i
 
     def zmiana(self, *_):
         if 0 <= self.akt < len(self.dok):
-            self.dok[self.akt]["tytul"] = self.tyt.text(); self.dok[self.akt]["tresc"] = self.tres.toPlainText()
+            d = self.dok[self.akt]
+            d["tytul"] = self.tyt.text(); d["tresc"] = self.tres.toPlainText(); d["typy"] = self.rodz.currentText()
             self.lista.item(self.akt).setText(self.tyt.text()); self.ed.zmieniono()
 
+    def _dodaj(self, nowe):
+        if nowe:
+            self.dok.extend(nowe); self.odswiez(len(self.dok) - 1); self.ed.zmieniono()
+
     def z_szablonu(self):
-        rows = self.ed.db.q("SELECT * FROM szablony ORDER BY tytul")
-        d = Wybor(self, "Szablony", ["Opis"], [(r["id"], (r["tytul"],)) for r in rows])
+        rows = self.ed.db.q("SELECT * FROM szablony ORDER BY id")
+        d = Wybor(self, "Szablony – zaznacz jeden lub kilka (Ctrl+klik)", ["Tytuł", "Dotyczy pomiarów"],
+                  [(r["id"], (r["tytul"], r["typy"] or "")) for r in rows], wiele=True)
         if d.exec() and d.wybrane():
-            r = self.ed.db.q1("SELECT * FROM szablony WHERE id=?", (d.wybrane()[0],))
-            self.dok.append(dict(tytul=r["tytul"], tresc=r["tresc"])); self.odswiez(); self.lista.setCurrentRow(len(self.dok) - 1)
-            self.ed.zmieniono()
+            nowe = []
+            for sid in d.wybrane():
+                r = self.ed.db.q1("SELECT * FROM szablony WHERE id=?", (sid,))
+                nowe.append(dict(tytul=r["tytul"], tresc=r["tresc"], typy=r["typy"] or ""))
+            self._dodaj(nowe)
+
+    def dobierz(self):
+        """Dodaje szablony norm dla rodzajów pomiarów, które są w protokole (bez powtórzeń)."""
+        typy = {t["typ"] for t, _ in self.ed.wszystkie_tabele() if any(r["rodzaj"] == "P" for r in t["wiersze"])}
+        mam = {d["tytul"] for d in self.dok}
+        nowe = []
+        for r in self.ed.db.q("SELECT * FROM szablony ORDER BY id"):
+            k = kody_dok(r["typy"])
+            if r["tytul"] in mam:
+                continue
+            if (not k and r["domyslny"]) or any(t.startswith(x) for t in typy for x in k):
+                nowe.append(dict(tytul=r["tytul"], tresc=r["tresc"], typy=r["typy"] or ""))
+        if not nowe:
+            QMessageBox.information(self, APP, "Wszystkie pasujące normy są już dodane (albo w protokole nie ma jeszcze wyników)."); return
+        self._dodaj(nowe)
+
+    def z_pliku(self):
+        p, _ = QFileDialog.getOpenFileName(self, "Wybierz plik z treścią", os.path.expanduser("~"), "Tekst lub Word (*.txt *.docx)")
+        if p:
+            self._dodaj([dict(tytul=os.path.splitext(os.path.basename(p))[0], tresc=tekst_z_pliku(p), typy=RODZ_DOK[0][0])])
 
     def pusty(self):
-        self.dok.append(dict(tytul="Nowy dokument dodatkowy", tresc="")); self.odswiez(); self.lista.setCurrentRow(len(self.dok) - 1)
-        self.ed.zmieniono()
+        self._dodaj([dict(tytul="Nowy dokument dodatkowy", tresc="", typy=RODZ_DOK[0][0])])
 
     def usun(self):
         i = self.lista.currentRow()
         if i >= 0 and pytaj(self, "Usunąć dokument z protokołu?"):
-            del self.dok[i]; self.odswiez(); self.ed.zmieniono()
+            del self.dok[i]; self.odswiez(i); self.ed.zmieniono()
+
+    def przesun(self, o):
+        i = self.lista.currentRow(); j = i + o
+        if 0 <= i < len(self.dok) and 0 <= j < len(self.dok):
+            self.dok[i], self.dok[j] = self.dok[j], self.dok[i]; self.odswiez(j); self.ed.zmieniono()
+
+    def jako_szablon(self):
+        i = self.lista.currentRow()
+        if i < 0:
+            return
+        d = self.dok[i]; db = self.ed.db
+        r = db.q1("SELECT id FROM szablony WHERE tytul=?", (d["tytul"],))
+        if r:
+            if not pytaj(self, f"Szablon „{d['tytul']}” już jest. Zastąpić jego treść?"):
+                return
+            db.x("UPDATE szablony SET tresc=?, typy=? WHERE id=?", (d["tresc"], d["typy"], r["id"]))
+        else:
+            db.x("INSERT INTO szablony(tytul,tresc,typy,domyslny) VALUES(?,?,?,0)", (d["tytul"], d["tresc"], d["typy"]))
+        QMessageBox.information(self, APP, "Zapisano w Kartoteki → Szablony.")
+
+    def domyslne(self):
+        DialogDomyslnychDok(self, self.ed.db).exec()
 
     def zapisz(self, pid):
         self.ed.db.c.execute("DELETE FROM prot_dokumenty WHERE prot_id=?", (pid,))
         for i, d in enumerate(self.dok):
-            self.ed.db.c.execute("INSERT INTO prot_dokumenty(prot_id,tytul,tresc,poz) VALUES(?,?,?,?)", (pid, d["tytul"], d["tresc"], i))
+            self.ed.db.c.execute("INSERT INTO prot_dokumenty(prot_id,tytul,tresc,poz,typy) VALUES(?,?,?,?,?)",
+                                 (pid, d["tytul"], d["tresc"], i, d.get("typy", "")))
 
 
 def wczytaj_drzewo(db, pid):
@@ -2110,6 +2303,42 @@ def zapisz_drzewo(db, pid, korzen):
         zap(w, None, i)
 
 
+def _idx(lst, w):
+    """Indeks węzła na liście wg tożsamości (dwa jednakowe węzły to nadal różne węzły)."""
+    for i, x in enumerate(lst):
+        if x is w:
+            return i
+    return -1
+
+
+def _klucz_naturalny(t):
+    return [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", (t or "").lower())]
+
+
+class DrzewoProtokolu(QTreeWidget):
+    """Drzewo z przenoszeniem elementów myszką (przeciągnij i upuść)."""
+    def __init__(self, ed):
+        super().__init__()
+        self.ed = ed
+        self.setHeaderHidden(True)
+        self.setDragDropMode(QAbstractItemView.InternalMove)
+        self.setDefaultDropAction(Qt.MoveAction)
+        self.setDropIndicatorShown(True)
+        self.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.setToolTip("Kilka elementów naraz: Ctrl+klik (pojedynczo) albo Shift+klik (zakres).\n"
+                        "Przeciągnij zaznaczone myszką albo użyj Ctrl+↑ ↓ → ←.")
+
+    def dropEvent(self, ev):
+        cel = self.itemAt(ev.position().toPoint()) if hasattr(ev, "position") else self.itemAt(ev.pos())
+        poz = self.dropIndicatorPosition()
+        ev.ignore()  # sami przebudowujemy strukturę, Qt niczego nie przesuwa
+        if cel:
+            kc = cel.data(0, Qt.UserRole)
+            ws = self.ed.wybrane()
+            # przebudowa drzewa dopiero po zakończeniu przeciągania
+            QTimer.singleShot(0, lambda: self.ed.przenies_wiele(ws, kc, poz))
+
+
 class EdycjaProtokolu(QWidget):
     def __init__(self, glowne, db, pid):
         super().__init__()
@@ -2135,14 +2364,23 @@ class EdycjaProtokolu(QWidget):
         tb.addWidget(btn("Usuń element", self.usun_wezel, QStyle.SP_TrashIcon))
         tb.addWidget(btn("W górę", lambda: self.przesun(-1), QStyle.SP_ArrowUp))
         tb.addWidget(btn("W dół", lambda: self.przesun(1), QStyle.SP_ArrowDown))
+        tb.addWidget(btn("Przenieś do…", self.przenies_do))
+        bs = QPushButton("Sortuj ▾"); ms = QMenu(self)
+        ms.addAction("Pomieszczenia wg nazwy (1, 2, … 10)", self.sortuj_pomieszczenia)
+        ms.addAction("Pomiary w każdym pomieszczeniu wg rodzaju (SWZ, RI…)", self.sortuj_pomiary)
+        bs.setMenu(ms); tb.addWidget(bs)
         tb.addWidget(btn("Opcje wydruku…", self.opcje_wydruku))
         tb.addWidget(btn("Podgląd wydruku", self.podglad, QStyle.SP_FileDialogContentsView))
         tb.addStretch()
         tb.addWidget(btn("Zamknij", self.zamknij, QStyle.SP_DialogCloseButton))
         lay.addLayout(tb)
         sp = QSplitter(Qt.Horizontal)
-        self.drzewo = QTreeWidget(); self.drzewo.setHeaderHidden(True)
+        self.drzewo = DrzewoProtokolu(self)
         self.drzewo.currentItemChanged.connect(self.wybor_wezla)
+        from PySide6.QtGui import QShortcut
+        for klaw, f in [("Ctrl+Up", lambda: self.przesun(-1)), ("Ctrl+Down", lambda: self.przesun(1)),
+                        ("Ctrl+Right", self.do_pomieszczenia_wyzej), ("Ctrl+Left", self.na_poziom_glowny)]:
+            sc = QShortcut(QKeySequence(klaw), self.drzewo); sc.setContext(Qt.WidgetShortcut); sc.activated.connect(f)
         sp.addWidget(self.drzewo)
         self.stos = QStackedWidget()
         self.p_nag = PanelNaglowek(self); self.p_pom = PanelPomieszczenie(self); self.p_tab = PanelTabeli(self)
@@ -2189,25 +2427,27 @@ class EdycjaProtokolu(QWidget):
         self.i_dok = QTreeWidgetItem(["Dokumenty dodatkowe"]); self.i_dok.setData(0, Qt.UserRole, ("DOK", None))
         self.drzewo.addTopLevelItems([self.i_nag, self.i_wyn, self.i_uw, self.i_dok])
         self.mapa = {}
-        cel = None
+        zazn = zaznacz if isinstance(zaznacz, list) else ([zaznacz] if zaznacz else [])
+        cele = []
 
         def dodaj(rodzic, w):
-            nonlocal cel
             it = QTreeWidgetItem([self.etykieta(w)])
             it.setData(0, Qt.UserRole, ("W", id(w)))
             if w["typ"] == "OBIEKT":
                 f = it.font(0); f.setBold(True); it.setFont(0, f)
             self.mapa[id(w)] = w
             rodzic.addChild(it)
-            if zaznacz is w:
-                cel = it
+            if _idx(zazn, w) >= 0:
+                cele.append(it)
             for d in w["dzieci"]:
                 dodaj(it, d)
         for w in self.korzen:
             dodaj(self.i_wyn, w)
         self.drzewo.expandAll()
         self.drzewo.blockSignals(False)
-        self.drzewo.setCurrentItem(cel or self.i_nag)
+        self.drzewo.setCurrentItem(cele[0] if cele else self.i_nag)
+        for it in cele[1:]:
+            it.setSelected(True)
         self.wybor_wezla(self.drzewo.currentItem(), None)
 
     def odswiez_etykiety(self):
@@ -2248,12 +2488,118 @@ class EdycjaProtokolu(QWidget):
 
     def rodzic_listy(self, w):
         """Zwraca listę, w której leży węzeł w."""
-        if w in self.korzen:
+        if _idx(self.korzen, w) >= 0:
             return self.korzen
         for o in self.korzen:
-            if w in o["dzieci"]:
+            if _idx(o["dzieci"], w) >= 0:
                 return o["dzieci"]
         return None
+
+    def rodzic_obiekt(self, w):
+        return next((o for o in self.korzen if _idx(o["dzieci"], w) >= 0), None)
+
+    def _wyjmij(self, w):
+        lst = self.rodzic_listy(w)
+        del lst[_idx(lst, w)]
+
+    def wybrane(self):
+        """Zaznaczone elementy w kolejności z drzewa (bez tabel, których pomieszczenie też jest zaznaczone)."""
+        out = []
+        def idz(it):
+            k = it.data(0, Qt.UserRole)
+            if k and k[0] == "W" and it.isSelected():
+                out.append(self.mapa[k[1]])
+                return  # dzieci jadą razem z pomieszczeniem
+            for i in range(it.childCount()):
+                idz(it.child(i))
+        idz(self.i_wyn)
+        if not out:
+            w = self.akt_wezel()
+            out = [w] if w else []
+        return out
+
+    def przenies_wiele(self, ws, kc, poz):
+        if not ws or not kc:
+            return
+        if kc[0] == "WYN":
+            for w in ws:
+                self._wyjmij(w); self.korzen.append(w)
+            self.zmieniono(); self.buduj_drzewo(ws); return
+        if kc[0] != "W":
+            return
+        c = self.mapa[kc[1]]
+        if _idx(ws, c) >= 0 or _idx(ws, self.rodzic_obiekt(c) or {}) >= 0:
+            return  # nie można upuścić na samego siebie
+        nad = poz == QAbstractItemView.AboveItem
+        obiekty = [w for w in ws if w["typ"] == "OBIEKT"]
+        tabele = [w for w in ws if w["typ"] != "OBIEKT"]
+        for w in ws:
+            self._wyjmij(w)
+        if tabele:
+            if c["typ"] == "OBIEKT" and poz == QAbstractItemView.OnItem:
+                c["dzieci"].extend(tabele)
+            else:
+                lst = self.rodzic_listy(c); i = _idx(lst, c) + (0 if nad else 1)
+                lst[i:i] = tabele
+        if obiekty:
+            # pomieszczenia tylko na głównym poziomie – obok celu albo obok pomieszczenia, w którym jest cel
+            k = self.rodzic_obiekt(c) or c
+            i = _idx(self.korzen, k) + (0 if nad else 1)
+            self.korzen[i:i] = obiekty
+        self.zmieniono(); self.buduj_drzewo(ws)
+
+    def do_pomieszczenia_wyzej(self):
+        """Ctrl+→ : tabele z głównego poziomu trafiają na koniec najbliższego pomieszczenia nad nimi."""
+        ws = [w for w in self.wybrane() if w["typ"] != "OBIEKT" and _idx(self.korzen, w) >= 0]
+        zm = False
+        for w in ws:
+            i = _idx(self.korzen, w)
+            cel = next((o for o in reversed(self.korzen[:i]) if o["typ"] == "OBIEKT"), None)
+            if cel:
+                self._wyjmij(w); cel["dzieci"].append(w); zm = True
+        if zm:
+            self.zmieniono(); self.buduj_drzewo(ws)
+
+    def na_poziom_glowny(self):
+        """Ctrl+← : tabele wychodzą z pomieszczenia i stają zaraz pod nim."""
+        ws = [w for w in self.wybrane() if self.rodzic_obiekt(w)]
+        for w in reversed(ws):
+            o = self.rodzic_obiekt(w)
+            self._wyjmij(w); self.korzen.insert(_idx(self.korzen, o) + 1, w)
+        if ws:
+            self.zmieniono(); self.buduj_drzewo(ws)
+
+    def przenies_do(self):
+        ws = [w for w in self.wybrane() if w["typ"] != "OBIEKT"]
+        if not ws:
+            QMessageBox.information(self, APP, "Zaznacz w drzewie tabele pomiarów (np. SWZ), które chcesz przenieść.\n"
+                                    "Kilka naraz: Ctrl+klik albo Shift+klik."); return
+        obiekty = [o for o in self.korzen if o["typ"] == "OBIEKT"]
+        nazwy = ["(główny poziom – bez pomieszczenia)"] + [o["nazwa"] for o in obiekty]
+        opis = "zaznaczoną tabelę" if len(ws) == 1 else f"zaznaczone tabele ({len(ws)})"
+        v, ok = QInputDialog.getItem(self, "Przenieś do", f"Przenieś {opis} do:", nazwy, 0, False)
+        if not ok:
+            return
+        for w in ws:
+            self._wyjmij(w)
+        if nazwy.index(v) == 0:
+            self.korzen.extend(ws)
+        else:
+            obiekty[nazwy.index(v) - 1]["dzieci"].extend(ws)
+        self.zmieniono(); self.buduj_drzewo(ws)
+
+    def sortuj_pomieszczenia(self):
+        ob = sorted([o for o in self.korzen if o["typ"] == "OBIEKT"], key=lambda o: _klucz_naturalny(o["nazwa"]))
+        it = iter(ob)
+        self.korzen[:] = [next(it) if x["typ"] == "OBIEKT" else x for x in self.korzen]
+        self.zmieniono(); self.buduj_drzewo()
+
+    def sortuj_pomiary(self):
+        kol = {t: i for i, t in enumerate(KOLEJNOSC_TYPOW)}
+        for o in self.korzen:
+            if o["typ"] == "OBIEKT":
+                o["dzieci"].sort(key=lambda t: kol.get(t["typ"], 99))
+        self.zmieniono(); self.buduj_drzewo()
 
     def dodaj_obiekt(self):
         t, ok = QInputDialog.getText(self, "Pomieszczenie / punkt", "Nazwa (np. ADM, Mieszkanie 01, Rozdzielnica RG):")
@@ -2261,11 +2607,11 @@ class EdycjaProtokolu(QWidget):
             return
         w = dict(typ="OBIEKT", nazwa=t.strip(), rodzaj="Pomieszczenie", params={}, dzieci=[], wiersze=[])
         akt = self.akt_wezel()
-        if akt and akt in self.korzen:
-            self.korzen.insert(self.korzen.index(akt) + 1, w)
+        if akt and _idx(self.korzen, akt) >= 0:
+            self.korzen.insert(_idx(self.korzen, akt) + 1, w)
         elif akt:
-            rodz = next((o for o in self.korzen if akt in o["dzieci"]), None)
-            self.korzen.insert(self.korzen.index(rodz) + 1 if rodz else len(self.korzen), w)
+            rodz = self.rodzic_obiekt(akt)
+            self.korzen.insert(_idx(self.korzen, rodz) + 1 if rodz else len(self.korzen), w)
         else:
             self.korzen.append(w)
         self.zmieniono(); self.buduj_drzewo(w)
@@ -2277,7 +2623,7 @@ class EdycjaProtokolu(QWidget):
             # skopiuj parametry z ostatniej tabeli tego typu
             akt["dzieci"].append(w)
         elif akt:
-            lst = self.rodzic_listy(akt); lst.insert(lst.index(akt) + 1, w)
+            lst = self.rodzic_listy(akt); lst.insert(_idx(lst, akt) + 1, w)
         else:
             self.korzen.append(w)
         for _, tab in self.wszystkie_tabele():
@@ -2295,21 +2641,28 @@ class EdycjaProtokolu(QWidget):
                 w["nazwa"] = t.strip(); self.zmieniono(); self.buduj_drzewo(w)
 
     def usun_wezel(self):
-        w = self.akt_wezel()
-        if not w:
+        ws = self.wybrane()
+        if not ws:
             return
-        if not pytaj(self, "Usunąć zaznaczony element razem z jego wynikami?"):
+        txt = "Usunąć zaznaczony element razem z jego wynikami?" if len(ws) == 1 else \
+              f"Usunąć zaznaczone elementy ({len(ws)}) razem z ich wynikami?"
+        if not pytaj(self, txt):
             return
-        lst = self.rodzic_listy(w)
-        lst.remove(w); self.zmieniono(); self.buduj_drzewo()
+        for w in ws:
+            self._wyjmij(w)
+        self.zmieniono(); self.buduj_drzewo()
 
     def przesun(self, o):
-        w = self.akt_wezel()
-        if not w:
+        ws = self.wybrane()
+        if not ws:
             return
-        lst = self.rodzic_listy(w); i = lst.index(w); j = i + o
-        if 0 <= j < len(lst):
-            lst[i], lst[j] = lst[j], lst[i]; self.zmieniono(); self.buduj_drzewo(w)
+        zm = False
+        for w in (ws if o < 0 else list(reversed(ws))):
+            lst = self.rodzic_listy(w); i = _idx(lst, w); j = i + o
+            if 0 <= j < len(lst) and _idx(ws, lst[j]) < 0:
+                lst[i], lst[j] = lst[j], lst[i]; zm = True
+        if zm:
+            self.zmieniono(); self.buduj_drzewo(ws)
 
     def wszystkie_tabele(self):
         out = []
@@ -2341,6 +2694,12 @@ class EdycjaProtokolu(QWidget):
             self.db.x("UPDATE protokoly SET opcje_druku=? WHERE id=?", (w, self.pid))
             if d.dom.isChecked():
                 self.db.x("INSERT OR REPLACE INTO meta VALUES('druk_domyslny', ?)", (w,))
+            else:
+                # miejsce druku norm zawsze zapamiętywane dla następnych protokołów
+                r = self.db.q1("SELECT wartosc FROM meta WHERE klucz='druk_domyslny'")
+                dd = json.loads(r["wartosc"]) if r and r["wartosc"] else dict(DRUK_DOMYSLNY)
+                dd.update({k: d.wynik()[k] for k in ("dok_miejsce", "dok_strona")})
+                self.db.x("INSERT OR REPLACE INTO meta VALUES('druk_domyslny', ?)", (json.dumps(dd),))
 
     def podglad(self):
         if self.zmiany:
@@ -2363,6 +2722,29 @@ class EdycjaProtokolu(QWidget):
 # ============================================================ WYDRUK
 def e(s):
     return html.escape("" if s is None else str(s))
+
+def kropki(tekst, gruby=False):
+    """Dopełnia wiersz spisu treści kropkami aż do numeru strony (jak w PROTON+)."""
+    from PySide6.QtGui import QFontMetricsF
+    f = QFont("Arial", 9); f.setBold(gruby)
+    fm = QFontMetricsF(f, _urzadzenie_96dpi())
+    szer = OBSZAR_MM[0] / 25.4 * DPI - 36 - 40   # szerokość kolumny z tekstem minus zapas (żeby kropki nie zawijały)
+    w = fm.horizontalAdvance(tekst + " ") % szer
+    kr = fm.horizontalAdvance(" .")
+    n = max(0, int((szer - w) / kr) - 1)
+    return tekst + " " + " ." * n
+
+
+_URZ = None
+
+
+def _urzadzenie_96dpi():
+    global _URZ
+    if _URZ is None:
+        _URZ = QImage(1, 1, QImage.Format_RGB32)
+        _URZ.setDotsPerMeterX(round(DPI / 0.0254)); _URZ.setDotsPerMeterY(round(DPI / 0.0254))
+    return _URZ
+
 
 def html_protokolu(db, pid, strony=None):
     strony = strony or {}
@@ -2399,6 +2781,7 @@ def html_protokolu(db, pid, strony=None):
       .g td{background:#F2F2F2; font-style:italic}
       .leg{font-size:7pt; color:#333}
       .nie{color:#C00000; font-weight:bold}
+      table.m td, table.m th{font-size:7pt; padding:1px 2px}
     </style>"""
     h = [f"<html><head>{css}</head><body>"]
     # --- strona tytułowa
@@ -2452,12 +2835,34 @@ def html_protokolu(db, pid, strony=None):
     h.append(f'<p style="text-align:right">Data dokumentu: {e(p["data_prot"])}</p>')
     h.append(f'<h1 style="font-size:15pt">Protokół nr {e(p["numer"])}</h1><p style="text-align:center">{e(p["rodzaj"])}</p>')
     wc = "\u00a0" * 5
-    poz = [("1. Nagłówek", "nag", 0), ("2. Uwagi oraz wnioski", "uw", 0), ("3. Wyniki pomiarów", "wyn", 0)]
+    na_pocz = op.get("dok_miejsce") == "poczatek"
+    n_wyn = 3 + (len(dok) if na_pocz else 0)
+    n_dok = lambda i: (3 + i) if na_pocz else (4 + i)
+    poz = [("1. Nagłówek", "nag", 0), ("2. Uwagi oraz wnioski", "uw", 0)]
+    if na_pocz:
+        poz += [(f"{n_dok(i)}. {d['tytul']}", f"d_{i}", 0) for i, d in enumerate(dok)]
+    poz += [(f"{n_wyn}. Wyniki pomiarów", "wyn", 0)]
     poz += [(wc * lv + ("– " if lv == 2 or op["kolejnosc"] == "rodzaje" and lv == 1 else "") + tx, k, lv) for lv, tx, k in spis]
-    poz += [(f"{4 + i}. {d['tytul']}", f"d_{i}", 0) for i, d in enumerate(dok)]
-    h.append("<h2>Spis treści</h2><table width='100%' cellpadding='1'>" +
-             "".join(("<tr><td style='font-weight:bold'>" if lv == 1 and op["kolejnosc"] != "rodzaje" else "<tr><td>") + e(t) +
-                     f"</td><td width='40' align='right'>{nr(k)}</td></tr>" for t, k, lv in poz) + "</table>")
+    if not na_pocz:
+        poz += [(f"{n_dok(i)}. {d['tytul']}", f"d_{i}", 0) for i, d in enumerate(dok)]
+
+    def dokumenty_html():
+        out = []
+        for i, d in enumerate(dok):
+            nowa = op.get("dok_strona") or i == 0
+            styl = ' style="page-break-before:always"' if nowa else ''
+            out.append("<h2" + styl + ">" + A("d_" + str(i)) + f"{n_dok(i)}. " + e(d["tytul"]) + "</h2>")
+            tresc = d["tresc"] or ""
+            if tresc.startswith(d["tytul"]):
+                tresc = tresc[len(d["tytul"]):].lstrip()
+            out.append("<p>" + e(tresc).replace("\n", "<br>") + "</p>")
+        return out
+    wiersze_spisu = []
+    for t, k, lv in poz:
+        gruby = lv == 1 and op["kolejnosc"] != "rodzaje"
+        wiersze_spisu.append(("<tr><td style='font-weight:bold'>" if gruby else "<tr><td>") + e(kropki(t, gruby)) +
+                             f"</td><td width='36' align='right'>{nr(k)}</td></tr>")
+    h.append("<h2>Spis treści</h2><table width='100%' cellpadding='1' cellspacing='0'>" + "".join(wiersze_spisu) + "</table>")
     h.append(f"<h2>{A('nag')}1. Nagłówek</h2>")
     h.append('<table cellpadding="2">'
              f'<tr><td width="170"><b>Zleceniodawca:</b></td><td>{e(p["zlec_nazwa"])}, {e(p["zlec_adres"])}</td></tr>'
@@ -2475,7 +2880,9 @@ def html_protokolu(db, pid, strony=None):
     if pieczatki:
         h.append(f"<p>{pieczatki}</p>")
     # --- wyniki
-    h.append(f'<h2 style="page-break-before:always">{A("wyn")}3. Wyniki pomiarów</h2>')
+    if na_pocz:
+        h.extend(dokumenty_html())
+    h.append(f'<h2 style="page-break-before:always">{A("wyn")}{n_wyn}. Wyniki pomiarów</h2>')
     for o, t, nag in plan:
         d = TYPY[t["typ"]]
         for poz_, tekst, klucz, nowa in nag:
@@ -2485,7 +2892,13 @@ def html_protokolu(db, pid, strony=None):
         if par:
             h.append(f'<p style="font-size:8pt">{par}</p>')
         kol = [k for k in d["kol"] if k[0] != "uw"]
-        h.append('<table class="t" width="100%" cellspacing="0"><tr><th>Lp</th>' + "".join(("<th width='22%'>" if k[0] == "nazwa" else "<th>") + e(k[1]) + "</th>" for k in kol) + "</tr>")
+        if t["typ"].startswith("RI-"):
+            # drukuj tylko te pary przewodów, które coś mają (jak „Kreator tabeli” w PROTON+)
+            uzyte = {k for r in t["wiersze"] if r["rodzaj"] == "P" for k, v in r["dane"].items() if num(v) is not None}
+            kol = [k for k in kol if not (k[2] == "n" and k[0] not in uzyte)]
+        maly = len(kol) > 9
+        h.append(('<table class="t m" width="100%" cellspacing="0">' if maly else '<table class="t" width="100%" cellspacing="0">') + "<tr><th>Lp</th>" +
+                 "".join(("<th width='22%'>" if k[0] == "nazwa" else "<th>") + e(k[1]).replace(" [", "<br>[") + "</th>" for k in kol) + "</tr>")
         lp = 0
         w_gr = False
         uwagi_wierszy = []
@@ -2513,18 +2926,14 @@ def html_protokolu(db, pid, strony=None):
         if uwagi_wierszy:
             h.append('<p style="font-size:8pt"><b>Uwagi:</b> ' + "; ".join(e(x) for x in uwagi_wierszy) + "</p>")
     # --- dokumenty dodatkowe
-    for i, d in enumerate(dok):
-        h.append('<p style="page-break-before:always"></p>')
-        h.append(f"<h2>{A('d_' + str(i))}{e(d['tytul'])}</h2>")
-        tresc = d["tresc"] or ""
-        if tresc.startswith(d["tytul"]):
-            tresc = tresc[len(d["tytul"]):].lstrip()
-        h.append("<p>" + e(tresc).replace("\n", "<br>") + "</p>")
+    if not na_pocz:
+        h.extend(dokumenty_html())
     h.append("</body></html>")
     return "".join(h)
 
 
-DRUK_DOMYSLNY = {"kolejnosc": "pomieszczenia", "strona_pom": False, "strona_typ": False, "pieczatki": True}
+DRUK_DOMYSLNY = {"kolejnosc": "pomieszczenia", "strona_pom": False, "strona_typ": False, "pieczatki": True,
+                 "dok_miejsce": "koniec", "dok_strona": False}
 
 
 def opcje_druku(p):
@@ -2561,7 +2970,16 @@ class DialogOpcjiDruku(QDialog):
         lay.addWidget(g)
         self.c3 = QCheckBox("Drukuj pieczątki pomiarowców (strona tytułowa i „Uwagi oraz wnioski”)"); self.c3.setChecked(op["pieczatki"])
         lay.addWidget(self.c3)
-        self.dom = QCheckBox("Zapamiętaj jako domyślne dla nowych protokołów"); lay.addWidget(self.dom)
+        g2 = QGroupBox("Dokumenty dodatkowe (normy) – gdzie drukować"); g2l = QVBoxLayout(g2)
+        self.d_pocz = QRadioButton("Na początku – po nagłówku i uwagach, przed wynikami pomiarów")
+        self.d_kon = QRadioButton("Na końcu protokołu – po wynikach pomiarów")
+        (self.d_pocz if op.get("dok_miejsce") == "poczatek" else self.d_kon).setChecked(True)
+        self.d_str = QCheckBox("Każdy dokument od nowej strony (inaczej jeden pod drugim)"); self.d_str.setChecked(op.get("dok_strona", False))
+        for w in (self.d_pocz, self.d_kon, self.d_str):
+            g2l.addWidget(w)
+        g2l.addWidget(QLabel("<i>To ustawienie jest zapamiętywane i używane w kolejnych protokołach.</i>"))
+        lay.addWidget(g2)
+        self.dom = QCheckBox("Zapamiętaj cały układ jako domyślny dla nowych protokołów"); lay.addWidget(self.dom)
         lay.addWidget(QLabel("Spis treści pokazuje pomieszczenia i pomiary z numerami stron według wybranego układu."))
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel); bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
         lay.addWidget(bb)
@@ -2569,7 +2987,8 @@ class DialogOpcjiDruku(QDialog):
     def wynik(self):
         i = next(i for i, r in enumerate(self.rb) if r.isChecked())
         _, k, sp, st = UKLADY_DRUKU[i]
-        return {"kolejnosc": k, "strona_pom": sp, "strona_typ": st, "pieczatki": self.c3.isChecked()}
+        return {"kolejnosc": k, "strona_pom": sp, "strona_typ": st, "pieczatki": self.c3.isChecked(),
+                "dok_miejsce": "poczatek" if self.d_pocz.isChecked() else "koniec", "dok_strona": self.d_str.isChecked()}
 
 
 # Układ strony A4: marginesy 15 mm, na dole 8 mm na numer strony. Dokument układany w jednostkach 96 dpi.
@@ -2888,8 +3307,8 @@ class ListaProtokolow(QWidget):
         for i, m in enumerate(mier):
             self.db.c.execute("INSERT INTO prot_mierniki VALUES(?,?,?)", (pid, m, i))
         self.db.c.commit()
-        for t in self.db.q("SELECT * FROM szablony WHERE tytul LIKE 'Akty prawne%' LIMIT 1"):
-            self.db.x("INSERT INTO prot_dokumenty(prot_id,tytul,tresc,poz) VALUES(?,?,?,0)", (pid, t["tytul"], t["tresc"]))
+        for i, t in enumerate(self.db.q("SELECT * FROM szablony WHERE domyslny=1 ORDER BY id")):
+            self.db.x("INSERT INTO prot_dokumenty(prot_id,tytul,tresc,poz,typy) VALUES(?,?,?,?,?)", (pid, t["tytul"], t["tresc"], i, t["typy"]))
         self.odswiez()
         self.gl.otworz_protokol(pid)
 
@@ -2930,7 +3349,7 @@ class ListaProtokolow(QWidget):
         for tab in ("prot_mierniki", "prot_wykonawcy"):
             col = "miernik_id" if tab == "prot_mierniki" else "wykonawca_id"
             self.db.x(f"INSERT INTO {tab} SELECT ?,{col},poz FROM {tab} WHERE prot_id=?", (pid, src))
-        self.db.x("INSERT INTO prot_dokumenty(prot_id,tytul,tresc,poz) SELECT ?,tytul,tresc,poz FROM prot_dokumenty WHERE prot_id=?", (pid, src))
+        self.db.x("INSERT INTO prot_dokumenty(prot_id,tytul,tresc,poz,typy) SELECT ?,tytul,tresc,poz,typy FROM prot_dokumenty WHERE prot_id=?", (pid, src))
         zapisz_drzewo(self.db, pid, wczytaj_drzewo(self.db, src)); self.db.c.commit()
         self.odswiez()
         QMessageBox.information(self, APP, f"Utworzono protokół {nr}/{dzis.year()} jako kopię.")
