@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.12"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.20"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -151,6 +151,31 @@ class Baza:
                     zid = c.execute("INSERT INTO zabezpieczenia(rodzaj,nazwa,producent,charakterystyka) VALUES('N',?,?,?)",
                                     (nazwa, prod, ch)).lastrowid
                     self.ustaw_charakterystyke(zid, ch, commit=False)
+        if not self.q1("SELECT 1 FROM meta WHERE klucz='nazwy_v3'"):
+            # ujednolicenie nazw: "S301B", "S201-B" -> "S301 B", "S201 B"; F&F po Legrandzie
+            for z in self.q("SELECT id, nazwa FROM zabezpieczenia WHERE rodzaj='N'"):
+                n = z["nazwa"] or ""
+                m = re.match(r"^(.*?\S)(?:-| )?\(F&F\) ([A-Z])$", n)
+                if m:
+                    nowa = f"{m.group(1)}-FF {m.group(2)}"
+                else:
+                    m = re.match(r"^(.*?[0-9A-Za-z])-?([ABCDKZ])$", n)
+                    nowa = f"{m.group(1)} {m.group(2)}" if m and not n.endswith(" " + m.group(2)) else n
+                if nowa != n:
+                    if self.q1("SELECT 1 FROM zabezpieczenia WHERE nazwa=? AND id<>?", (nowa, z["id"])):
+                        c.execute("DELETE FROM zab_ia WHERE zab_id=?", (z["id"],)); c.execute("DELETE FROM zabezpieczenia WHERE id=?", (z["id"],))
+                    else:
+                        c.execute("UPDATE zabezpieczenia SET nazwa=? WHERE id=?", (nowa, z["id"]))
+            c.execute("INSERT INTO meta VALUES('nazwy_v3','1')")
+        # wkładki topikowe z gotową tabelą Ia (In: {ta: Ia}); wartości przepisane z kartoteki PROTON+
+        for nazwa, prod, tab in WKLADKI:
+            r = self.q1("SELECT id FROM zabezpieczenia WHERE nazwa=?", (nazwa,))
+            zid = r["id"] if r else c.execute("INSERT INTO zabezpieczenia(rodzaj,nazwa,producent,charakterystyka) VALUES('N',?,?,'gG')",
+                                              (nazwa, prod)).lastrowid
+            for i_n, wart in tab.items():
+                for ta, ia in wart.items():
+                    if not self.q1("SELECT 1 FROM zab_ia WHERE zab_id=? AND i_n=? AND ta=?", (zid, i_n, ta)):
+                        c.execute("INSERT INTO zab_ia VALUES(?,?,?,?)", (zid, i_n, ta, ia))
         if not self.q1("SELECT 1 FROM meta WHERE klucz='ia_v2'"):
             # uzupełnij tabele Ia o nowe prądy In (1–4 A) dla zabezpieczeń z charakterystyką
             for z in self.q("SELECT id, charakterystyka FROM zabezpieczenia WHERE rodzaj='N'"):
@@ -242,20 +267,40 @@ class Baza:
         return (r["m"] or 0) + 1
 
 
-IN_LISTA = [1, 2, 3, 4, 6, 8, 10, 13, 16, 20, 25, 32, 40, 50, 63, 80, 100, 125]
+IN_LISTA = [1, 2, 3, 4, 6, 8, 10, 13, 16, 20, 25, 32, 35, 40, 50, 63, 80, 100, 125, 160, 200, 250]
+# wkładki topikowe: nazwa, producent, {In: {ta: Ia}}
+WKLADKI = [
+    ("BiWTS", "", {2: {0.2: 11.3, 0.4: 9.3, 5: 5.59}, 4: {0.2: 24.38, 0.4: 19.5, 5: 12}, 6: {0.2: 42.5, 0.4: 34.3, 5: 18.3},
+                   10: {0.2: 51.8, 0.4: 43.7, 5: 28.1}, 16: {0.2: 86.9, 0.4: 72.2, 5: 45.4}, 20: {0.2: 113.9, 0.4: 95.3, 5: 60},
+                   25: {0.2: 152.6, 0.4: 124.1, 5: 73.6}, 35: {0.2: 233.5, 0.4: 187.8, 5: 106.2},
+                   50: {0.2: 350.3, 0.4: 275.3, 5: 149.7}, 63: {0.2: 501, 0.4: 407.1, 5: 217.2}}),
+    ("BiWTZ", "", {6: {0.2: 37.2, 0.4: 32, 5: 20.9}, 10: {0.2: 66.4, 0.4: 57.3, 5: 38}, 16: {0.2: 126.8, 0.4: 102.8, 5: 59.5},
+                   20: {0.2: 166.4, 0.4: 134, 5: 80.8}, 25: {0.2: 222.9, 0.4: 180, 5: 103.8}, 35: {0.2: 441.1, 0.4: 359.4, 5: 198.6},
+                   50: {0.2: 624.7, 0.4: 527.9, 5: 280.6}, 63: {0.2: 797, 0.4: 653.5, 5: 354.2}}),
+    ("ETI BiWts/gF", "Etipolam", {2: {0.2: 11, 0.4: 9, 5: 5}, 4: {0.2: 24, 0.4: 21, 5: 12}, 6: {0.2: 44, 0.4: 37, 5: 18},
+                   10: {0.2: 51, 0.4: 43, 5: 26}, 16: {0.2: 90, 0.4: 72, 5: 49}, 20: {0.2: 115, 0.4: 99, 5: 60},
+                   25: {0.2: 152, 0.4: 124, 5: 73}, 35: {0.2: 233, 0.4: 187, 5: 102}, 50: {0.2: 350, 0.4: 295, 5: 153},
+                   63: {0.2: 504, 0.4: 415, 5: 201}, 80: {0.2: 700, 0.4: 540, 5: 250}, 100: {0.2: 890, 0.4: 700, 5: 340},
+                   125: {0.2: 1400, 0.4: 1100, 5: 510}, 160: {0.2: 1500, 0.4: 1350, 5: 620}, 200: {0.2: 2150, 0.4: 1650, 5: 830}}),
+    ("ETI BiWtz/gG", "Etipolam", {2: {0.2: 19, 0.4: 16, 5: 9}, 4: {0.2: 39, 0.4: 32, 5: 17}, 6: {0.2: 62, 0.4: 53, 5: 28},
+                   10: {0.2: 98, 0.4: 83, 5: 46}, 16: {0.2: 192, 0.4: 148, 5: 84}, 20: {0.2: 226, 0.4: 195, 5: 104},
+                   25: {0.2: 315, 0.4: 255, 5: 131}, 32: {0.2: 398, 0.4: 325, 5: 175}, 35: {0.2: 441, 0.4: 359, 5: 198},
+                   40: {0.2: 492, 0.4: 405, 5: 205}, 50: {0.2: 694, 0.4: 565, 5: 298}, 63: {0.2: 820, 0.4: 653, 5: 354},
+                   80: {0.2: 1000, 0.4: 840, 5: 435}}),
+]
 # krotność prądu Ia względem In (górna granica zadziałania wyzwalacza elektromagnetycznego)
-KROTNOSC = {"A": 3, "B": 5, "C": 10, "D": 20, "K": 14, "Z": 3}
+KROTNOSC = {"A": 3, "B": 5, "C": 10, "D": 20, "K": 14, "L": 5, "Z": 3}  # L – dawna charakterystyka (3,5–5·In)
 
 KATALOG_NADPR = [
-    ("S191", "ABB/Elester", "ABCD"),
+    ("S191", "ABB/Elester", "ABCDL"),
     ("S201", "ABB", "ABCDKZ"),
     ("S202", "ABB", "ABCDKZ"),
     ("S203", "ABB", "ABCDKZ"),
     ("S201M", "ABB", "ABCDKZ"),
     ("S203M", "ABB", "ABCDKZ"),
     ("SH201", "ABB", "ABCD"),
-    ("S301", "Legrand", "ABCDZ"),
-    ("S303", "Legrand", "ABCDZ"),
+    ("S301", "Legrand", "ABCDLZ"),
+    ("S303", "Legrand", "ABCDLZ"),
     ("RX3", "Legrand", "ABCD"),
     ("TX3", "Legrand", "ABCD"),
     ("DX3", "Legrand", "ABCD"),
@@ -279,17 +324,17 @@ KATALOG_NADPR = [
     ("FB3", "Elektro-Plast", "ABCD"),
     ("NB1", "CHINT", "ABCD"),
     ("NXB-63", "CHINT", "ABCD"),
-    ("S190", "Elester", "ABCD"),
-    ("S192", "Elester", "ABCD"),
-    ("S193", "Elester", "ABCD"),
-    ("S194", "ABB/Elester", "ABCD"),
+    ("S190", "Elester", "ABCDL"),
+    ("S192", "Elester", "ABCDL"),
+    ("S193", "Elester", "ABCDL"),
+    ("S194", "ABB/Elester", "ABCDL"),
     ("S204", "ABB", "ABCDKZ"),
     ("S801", "ABB", "ABCD"),
     ("S302", "Legrand", "ABCD"),
     ("S304", "Legrand", "ABCD"),
-    ("S311", "Legrand/Fael", "ABCD"),
+    ("S311", "Legrand/Fael", "ABCDL"),
     ("MPN", "Legrand", "ABCD"),
-    ("P301", "Legrand", "ABCD"),
+    ("P301", "Legrand", "ABCDL"),
     ("K60N", "Schneider", "ABCD"),
     ("iK60N", "Schneider", "ABCD"),
     ("Resi9", "Schneider", "ABCD"),
@@ -313,7 +358,7 @@ KATALOG_NADPR = [
     ("ETIMAT 10", "ETI", "ABCDKZ"),
     ("Ex9BN", "Noark", "ABCD"),
     ("TDZ47", "Tracon", "ABCD"),
-    ("S301 (F&F)", "F&F", "ABCD"),
+    ("S301-FF", "F&F", "ABCD"),
     ("NOARK Ex9B", "Noark", "ABCD"),
     ("OMEGA", "Spamel", "ABCD"),
     ("EPP", "Elektro-Plast", "ABCD"),
