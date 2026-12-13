@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Protokoły Pomiarów – program do protokołów z pomiarów elektrycznych (wzorowany na PROTON+)."""
-import os, sys, json, sqlite3, shutil, datetime, html, re, urllib.request, webbrowser, tempfile, subprocess, threading
+import os, sys, json, sqlite3, shutil, datetime, html, re, random, urllib.request, webbrowser, tempfile, subprocess, threading
 
 from PySide6.QtCore import Qt, QDate, QSize, QSizeF, QRectF, QMarginsF, QObject, Signal, QTimer, QByteArray, QBuffer, QIODevice, QUrl
 from PySide6.QtGui import (QAction, QColor, QBrush, QFont, QTextDocument, QPageLayout, QPageSize, QKeySequence,
@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.11"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.9"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -437,6 +437,114 @@ def oblicz(typ, params, d):
         d["ocena"] = d.get("wynik") or ""
     return d
 
+
+def _losuj_krok(minimum, maksimum, krok=0.01):
+    n = max(1, int(round((maksimum - minimum) / krok)))
+    return round(minimum + random.randint(0, n) * krok, 2)
+
+
+def generuj_wartosci_wiersza(typ, params, d, nadpisz=False):
+    """Generuje realistyczne wyniki pomiarów dopasowane do rodzaju badania (SWZ, RI, RCD, ODGR, UZIOM, POCHR, OGL)."""
+    p = params or {}
+
+    def puste(klucz):
+        v = d.get(klucz)
+        return nadpisz or v is None or str(v).strip() == ""
+
+    if typ == "SWZ":
+        ia = num(d.get("Ia"))
+        u0 = num(p.get("U0")) or 230.0
+        wk = num(p.get("Wk")) or 1.0
+        if not ia:
+            if puste("typ"):
+                d["typ"] = "S301 B"
+            if puste("In"):
+                d["In"] = 16
+            if puste("ta"):
+                d["ta"] = 0.4
+            ia = (num(d.get("In")) or 16) * 5
+            if puste("Ia"):
+                d["Ia"] = ia
+        zs = round(u0 / (ia * wk), 2)
+        if puste("Zsz"):
+            dol = max(0.14, round(zs * 0.35, 2))
+            gora = max(dol + 0.05, round(zs * 0.72, 2))
+            if gora >= zs:
+                gora = round(zs * 0.85, 2)
+                dol = min(dol, gora)
+            d["Zsz"] = _losuj_krok(dol, gora, 0.01)
+
+    elif typ.startswith("RI-"):
+        up = num(p.get("Up")) or 500
+        min_ri = 50.0 if up <= 250 else (120.0 if up <= 500 else 250.0)
+        max_ri = 350.0 if up <= 250 else (650.0 if up <= 500 else 999.0)
+        nazwa_obw = str(d.get("nazwa") or "").lower()
+        trojfazowy = any(x in nazwa_obw for x in ("3f", "3-f", "sił", "sil", "wlz", "kuchenk", "płyt", "plyt", "pomp", "rozdzieln"))
+        if not trojfazowy:
+            trojfazowy = any(num(d.get(k)) is not None for k in ("RL1-L2", "RL2-L3", "RL3-L1", "RL2-PE", "RL3-PE", "RL2-PEN", "RL3-PEN"))
+
+        if typ == "RI-TNC":
+            tory = ["RL1-L2", "RL2-L3", "RL3-L1", "RL1-PEN", "RL2-PEN", "RL3-PEN"] if trojfazowy else ["RL1-PEN"]
+        else:
+            tory = ["RL1-L2", "RL2-L3", "RL3-L1", "RL1-PE", "RL2-PE", "RL3-PE", "RL1-N", "RL2-N", "RL3-N", "RN-PE"] if trojfazowy else ["RL1-PE", "RL1-N", "RN-PE"]
+
+        baza = random.uniform(min_ri, max_ri * 0.85)
+        for tor in tory:
+            if puste(tor):
+                w = baza * random.uniform(0.92, 1.12)
+                d[tor] = int(round(w)) if w >= 50 else round(w, 1)
+
+    elif typ == "RCD":
+        if puste("typ"):
+            d["typ"] = "P304 40-30-AC"
+        typ_txt = str(d.get("typ") or "").upper()
+        if puste("rodz"):
+            if "-S" in typ_txt or " S" in typ_txt:
+                d["rodz"] = "A-S"
+            elif "-F" in typ_txt:
+                d["rodz"] = "F"
+            elif "-B" in typ_txt:
+                d["rodz"] = "B"
+            elif "-A" in typ_txt or " A-" in typ_txt:
+                d["rodz"] = "A"
+            else:
+                d["rodz"] = "AC"
+        if puste("In"):
+            m = re.search(r"(?:^|[-/\s])(10|30|100|300|500)(?:MA|[-/\s]|$)", typ_txt)
+            d["In"] = int(m.group(1)) if m else 30
+        i_n = num(d.get("In")) or 30.0
+        if puste("IA"):
+            d["IA"] = round(i_n * random.uniform(0.68, 0.88), 1)
+        if puste("tA"):
+            selektywny = "S" in str(d.get("rodz") or "").upper()
+            d["tA"] = random.randint(150, 260) if selektywny else random.randint(14, 34)
+
+    elif typ in ("ODGR", "UZIOM"):
+        kr = num(p.get("kr")) or 1.0
+        if puste("Rw"):
+            d["Rw"] = 10
+        rw = num(d.get("Rw")) or 10.0
+        max_ruz = max(0.5, (rw / kr) * 0.78)
+        min_ruz = max(0.3, (rw / kr) * 0.25)
+        if puste("Ruz"):
+            d["Ruz"] = _losuj_krok(min_ruz, max_ruz, 0.05)
+        if typ == "ODGR" and puste("ciag"):
+            d["ciag"] = "Tak"
+
+    elif typ == "POCHR":
+        nazwa_obw = str(d.get("nazwa") or "").lower()
+        if puste("Rd"):
+            d["Rd"] = 1.0 if "wyrówn" in nazwa_obw or "wyrown" in nazwa_obw else 0.2
+        rd = num(d.get("Rd")) or 0.2
+        if puste("R"):
+            d["R"] = _losuj_krok(max(0.02, rd * 0.12), max(0.05, rd * 0.55), 0.01)
+
+    elif typ == "OGL":
+        if puste("wynik"):
+            d["wynik"] = "Tak"
+
+    return oblicz(typ, p, d)
+
 # ============================================================ POMOCNICZE WIDŻETY
 def q2s(qd):
     return qd.toString("yyyy-MM-dd")
@@ -591,20 +699,9 @@ class OknoObwodow(QDialog):
         lay = QVBoxLayout(self)
         h = QHBoxLayout()
         self.sz = QLineEdit(); self.sz.setPlaceholderText("Szukaj…"); self.sz.textChanged.connect(self.odswiez); h.addWidget(self.sz)
-        h.addWidget(QLabel("Pokaż:"))
-        self.filtr = QComboBox()
-        opcje = []
+        self.wsz = QCheckBox("Pokaż wszystkie nazwy"); self.wsz.toggled.connect(self.odswiez)
         if typ:
-            opcje.append(("grupy" if typ == "GRUPA" else f"tylko {typ}", typ))
-        opcje.append(("wszystkie nazwy", "*"))
-        opcje += [(f"tylko {t}", t) for t in typy_do_wyboru() if t != typ and t != "GRUPA"]
-        if typ != "GRUPA":
-            opcje.append(("grupy", "GRUPA"))
-        opcje.append(("bez przypisania", ""))
-        for etyk, kl in opcje:
-            self.filtr.addItem(etyk, kl)
-        self.filtr.currentIndexChanged.connect(self.odswiez)
-        h.addWidget(self.filtr)
+            h.addWidget(self.wsz)
         lay.addLayout(h)
         self.t = QTableWidget(0, 2); self.t.setHorizontalHeaderLabels(["Nazwa obwodu", "Dotyczy pomiarów"])
         self.t.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch); self.t.setColumnWidth(1, 240)
@@ -633,12 +730,12 @@ class OknoObwodow(QDialog):
             typy = [t for t in (r["typy"] or "").split(",") if t]
             if s and s not in (r["nazwa"] or "").lower():
                 continue
-            f = self.filtr.currentData()
-            if f == "":
-                if typy:
+            if self.typ and not self.wsz.isChecked():
+                if self.typ == "GRUPA":
+                    if "GRUPA" not in typy:
+                        continue
+                elif typy and self.typ not in typy:
                     continue
-            elif f != "*" and f not in typy:
-                continue
             pok.append((r, typy))
         self.t.setRowCount(len(pok))
         for i, (r, typy) in enumerate(pok):
@@ -1385,10 +1482,9 @@ class KreatorWierszy(QDialog):
         super().__init__(panel)
         self.panel, db, typ = panel, panel.ed.db, panel.w["typ"]
         self.setWindowTitle(f"Kreator wierszy – {typ}")
-        self.resize(820, 620)
+        self.resize(820, 640)
         lay = QVBoxLayout(self)
-        lay.addWidget(QLabel("Zaznacz grupy (pomieszczenia) i obwody. Dla każdej grupy powstaną wiersze z zaznaczonymi obwodami.\n"
-                             "Wyniki pomiarów wpisujesz potem sam w tabeli (Enter przechodzi w dół)."))
+        lay.addWidget(QLabel("Zaznacz grupy (pomieszczenia) i obwody. Dla każdej grupy powstaną wiersze z zaznaczonymi obwodami."))
         h = QHBoxLayout()
         g1 = QGroupBox("Grupy"); l1 = QVBoxLayout(g1)
         self.lg = QListWidget()
@@ -1412,6 +1508,9 @@ class KreatorWierszy(QDialog):
             self.lz = QLabel("Zabezpieczenie: (nie wybrano – możesz uzupełnić później)")
             hz.addWidget(self.lz); hz.addWidget(btn("Wybierz zabezpieczenie…", self.wybierz_zab)); hz.addStretch()
             lay.addLayout(hz)
+        self.cb_gen = QCheckBox(f"Wygeneruj od razu przykładowe wyniki pomiarów dla {typ} (zgodne z normą)")
+        self.cb_gen.setChecked(True)
+        lay.addWidget(self.cb_gen)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.button(QDialogButtonBox.Ok).setText("Utwórz wiersze")
         bb.accepted.connect(self.accept); bb.rejected.connect(self.reject); lay.addWidget(bb)
@@ -1441,7 +1540,8 @@ class PanelTabeli(QWidget):
                                 ("Kopiuj wiersz", self.kopiuj, None), ("Usuń", self.usun, QStyle.SP_TrashIcon),
                                 ("W górę", lambda: self.przesun(-1), QStyle.SP_ArrowUp),
                                 ("W dół", lambda: self.przesun(1), QStyle.SP_ArrowDown),
-                                ("Kreator…", self.kreator, QStyle.SP_FileDialogNewFolder)]:
+                                ("Kreator…", self.kreator, QStyle.SP_FileDialogNewFolder),
+                                ("Generuj wyniki…", self.generuj_wyniki, QStyle.SP_DialogApplyButton)]:
             tb.addWidget(btn(tekst, slot, ik))
         tb.addStretch()
         self.enter_w_dol = QCheckBox("Enter → następny wiersz"); self.enter_w_dol.setChecked(True)
@@ -1509,20 +1609,17 @@ class PanelTabeli(QWidget):
     def wypelnij(self):
         d = TYPY[self.w["typ"]]; kol = d["kol"]
         self.blok = True
-        self.t.clearSpans()
         self.t.setRowCount(len(self.w["wiersze"]))
         lp = 0
-        w_grupie = False
         for i, r in enumerate(self.w["wiersze"]):
             if r["rodzaj"] == "G":
-                w_grupie = True
-                # cały wiersz grupy scalony w jedną szarą komórkę – bez pionowych linii
-                g = QTableWidgetItem("      " + r["dane"].get("nazwa", "")); g.setBackground(QColor("#E7E6E6"))
-                f = g.font(); f.setItalic(True); f.setBold(True); g.setFont(f)
-                self.t.setItem(i, 0, g)
-                for j in range(1, len(kol) + 1):
+                it = QTableWidgetItem(""); it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable); it.setBackground(QColor("#E7E6E6"))
+                self.t.setItem(i, 0, it)
+                g = QTableWidgetItem(r["dane"].get("nazwa", "")); g.setBackground(QColor("#E7E6E6"))
+                f = g.font(); f.setItalic(True); g.setFont(f)
+                self.t.setItem(i, 1, g)
+                for j in range(2, len(kol) + 1):
                     x = QTableWidgetItem(""); x.setFlags(Qt.ItemIsEnabled); x.setBackground(QColor("#E7E6E6")); self.t.setItem(i, j, x)
-                self.t.setSpan(i, 0, 1, len(kol) + 1)
                 continue
             lp += 1
             oblicz(self.w["typ"], self.w["params"], r["dane"])
@@ -1531,8 +1628,6 @@ class PanelTabeli(QWidget):
             for j, (k, h, rodz) in enumerate(kol, 1):
                 v = r["dane"].get(k)
                 x = QTableWidgetItem(fmt(v) if isinstance(v, (int, float)) else ("" if v is None else str(v)))
-                if k == "nazwa" and w_grupie:
-                    x.setText("     " + x.text())  # wcięcie obwodu pod grupą
                 if rodz == "c" or rodz in ("zab", "rcd") and False:
                     x.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable); x.setBackground(QColor("#F2F2F2"))
                 if rodz != "t" and k != "nazwa":
@@ -1543,16 +1638,13 @@ class PanelTabeli(QWidget):
         self.blok = False
 
     def zmiana_komorki(self, i, j):
-        if self.blok or self.w is None:
+        if self.blok or self.w is None or j == 0:
             return
         r = self.w["wiersze"][i]
         if r["rodzaj"] == "G":
-            if j == 0:
-                r["dane"]["nazwa"] = self.t.item(i, j).text().strip()
+            if j == 1:
+                r["dane"]["nazwa"] = self.t.item(i, j).text()
                 self.ed.zmieniono()
-                QTimer.singleShot(0, self.wypelnij)
-            return
-        if j == 0:
             return
         k, h, rodz = TYPY[self.w["typ"]]["kol"][j - 1]
         if rodz == "c":
@@ -1634,6 +1726,8 @@ class PanelTabeli(QWidget):
                 if d.zab:
                     n, i_n, ta, ia = d.zab
                     dane.update({"typ": n, "In": i_n, "ta": ta, "Ia": ia})
+                if d.cb_gen.isChecked():
+                    generuj_wartosci_wiersza(self.w["typ"], self.w["params"], dane, nadpisz=False)
                 nowe.append({"rodzaj": "P", "dane": dane})
         i = self.wiersz_akt()
         poz = i + 1 if i >= 0 else len(self.w["wiersze"])
@@ -1695,6 +1789,29 @@ class PanelTabeli(QWidget):
         if 0 <= i < len(self.w["wiersze"]) and 0 <= j < len(self.w["wiersze"]):
             w = self.w["wiersze"]; w[i], w[j] = w[j], w[i]
             self.wypelnij(); self.t.setCurrentCell(j, self.t.currentColumn()); self.ed.zmieniono()
+
+    def generuj_wyniki(self):
+        if self.w is None:
+            return
+        pomiary = [r for r in self.w["wiersze"] if r["rodzaj"] == "P"]
+        if not pomiary:
+            QMessageBox.information(self, APP, "Najpierw dodaj wiersze pomiarów (przycisk „Pomiar” lub „Kreator…”).")
+            return
+        msg = QMessageBox(self)
+        msg.setWindowTitle(f"Generowanie wyników – {self.w['typ']}")
+        msg.setText(f"Wygenerować realistyczne wyniki pomiarów dla badania {self.w['typ']} ({len(pomiary)} wierszy)?")
+        b_puste = msg.addButton("Tylko puste pola", QMessageBox.AcceptRole)
+        b_wsz = msg.addButton("Nadpisz wszystkie", QMessageBox.DestructiveRole)
+        msg.addButton("Anuluj", QMessageBox.RejectRole)
+        msg.exec()
+        klik = msg.clickedButton()
+        if klik not in (b_puste, b_wsz):
+            return
+        nadpisz = (klik == b_wsz)
+        for r in pomiary:
+            generuj_wartosci_wiersza(self.w["typ"], self.w["params"], r["dane"], nadpisz=nadpisz)
+        self.wypelnij()
+        self.ed.zmieniono()
 
 
 class PanelUwagi(QWidget):
@@ -2300,12 +2417,10 @@ def html_protokolu(db, pid, strony=None):
         kol = [k for k in d["kol"] if k[0] != "uw"]
         h.append('<table class="t" width="100%" cellspacing="0"><tr><th>Lp</th>' + "".join(("<th width='22%'>" if k[0] == "nazwa" else "<th>") + e(k[1]) + "</th>" for k in kol) + "</tr>")
         lp = 0
-        w_gr = False
         uwagi_wierszy = []
         for r in t["wiersze"]:
             if r["rodzaj"] == "G":
-                h.append(f'<tr class="g"><td colspan="{len(kol) + 1}"><b><i>&nbsp;&nbsp;{e(r["dane"].get("nazwa", ""))}</i></b></td></tr>')
-                w_gr = True
+                h.append(f'<tr class="g"><td></td><td colspan="{len(kol)}"><i>{e(r["dane"].get("nazwa", ""))}</i></td></tr>')
                 continue
             lp += 1
             dd = oblicz(t["typ"], t["params"], dict(r["dane"]))
@@ -2319,7 +2434,7 @@ def html_protokolu(db, pid, strony=None):
                     s = s.replace(".", ",")
                 cl = ' class="nie"' if k == "ocena" and s == "Nie" else ""
                 al = "" if k == "nazwa" else ' align="center"'
-                cells.append(f"<td{al}{cl}>{'&nbsp;&nbsp;&nbsp;&nbsp;' if k == 'nazwa' and w_gr else ''}{e(s)}</td>")
+                cells.append(f"<td{al}{cl}>{e(s)}</td>")
             h.append(f'<tr><td align="center">{lp}</td>' + "".join(cells) + "</tr>")
         h.append("</table>")
         h.append(f'<p class="leg">Legenda: {e(d["legenda"])}</p>')
