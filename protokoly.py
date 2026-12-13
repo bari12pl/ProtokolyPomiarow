@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Protokoły Pomiarów – program do protokołów z pomiarów elektrycznych (wzorowany na PROTON+)."""
-import os, sys, json, sqlite3, shutil, datetime, html, re, random, urllib.request, webbrowser, tempfile, subprocess, threading
+import os, sys, json, copy, sqlite3, shutil, datetime, html, re, random, urllib.request, webbrowser, tempfile, subprocess, threading
 
 from PySide6.QtCore import Qt, QDate, QSize, QSizeF, QRectF, QMarginsF, QObject, Signal, QTimer, QByteArray, QBuffer, QIODevice, QUrl
 from PySide6.QtGui import (QAction, QColor, QBrush, QFont, QTextDocument, QPageLayout, QPageSize, QKeySequence,
@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.25"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.26"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -2853,17 +2853,18 @@ def _klucz_naturalny(t):
 
 
 class DrzewoProtokolu(QTreeWidget):
-    """Drzewo z przenoszeniem elementów myszką (przeciągnij i upuść)."""
+    """Drzewo z przenoszeniem elementów myszką (przeciągnij i upuść) i menu PPM."""
     def __init__(self, ed):
         super().__init__()
         self.ed = ed
         self.setHeaderHidden(True)
+        self.setMinimumWidth(380)
         self.setDragDropMode(QAbstractItemView.InternalMove)
         self.setDefaultDropAction(Qt.MoveAction)
         self.setDropIndicatorShown(True)
         self.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.setToolTip("Kilka elementów naraz: Ctrl+klik (pojedynczo) albo Shift+klik (zakres).\n"
-                        "Przeciągnij zaznaczone myszką albo użyj Ctrl+↑ ↓ → ←.")
+                        "Przeciągnij zaznaczone myszką, kliknij PPM albo użyj Ctrl+↑ ↓ → ←.")
 
     def dropEvent(self, ev):
         cel = self.itemAt(ev.position().toPoint()) if hasattr(ev, "position") else self.itemAt(ev.pos())
@@ -2875,6 +2876,53 @@ class DrzewoProtokolu(QTreeWidget):
             # przebudowa drzewa dopiero po zakończeniu przeciągania
             QTimer.singleShot(0, lambda: self.ed.przenies_wiele(ws, kc, poz))
 
+    def contextMenuEvent(self, ev):
+        it = self.itemAt(ev.pos())
+        if it and not it.isSelected():
+            self.setCurrentItem(it)
+        kc = it.data(0, Qt.UserRole) if it else ("WYN", None)
+        ws = self.ed.wybrane()
+        ma_schowek = bool(self.ed.schowek_drzewa)
+
+        m = QMenu(self)
+        st = self.style()
+
+        # Dodawanie
+        m_dod = m.addMenu(st.standardIcon(QStyle.SP_FileDialogNewFolder), "Dodaj")
+        m_dod.addAction(st.standardIcon(QStyle.SP_DirHomeIcon), "Pomieszczenie / punkt (np. Mieszkanie 01)…", self.ed.dodaj_obiekt)
+        m_dod.addSeparator()
+        for grupa, typy in MENU_POMIAROW:
+            if grupa is None:
+                t = typy[0]
+                m_dod.addAction(f'{t} – {TYPY[t]["tytul"]}', lambda t=t: self.ed.dodaj_tabele(t))
+            else:
+                sm = m_dod.addMenu(grupa)
+                for t in typy:
+                    sm.addAction(f'{t} – {TYPY[t]["tytul"]}', lambda t=t: self.ed.dodaj_tabele(t))
+
+        if ws:
+            m.addSeparator()
+            a_cut = m.addAction("Wytnij	Ctrl+X", self.ed.wytnij_wezel)
+            a_copy = m.addAction("Kopiuj	Ctrl+C", self.ed.kopiuj_wezel)
+            a_paste = m.addAction("Wklej	Ctrl+V", lambda: self.ed.wklej_wezel(kc))
+            a_paste.setEnabled(ma_schowek)
+            m.addAction("Duplikuj	Ctrl+D", self.ed.duplikuj_wezel)
+            m.addSeparator()
+            if len(ws) == 1 and ws[0]["typ"] == "OBIEKT":
+                m.addAction("Zmień nazwę…	F2", self.ed.zmien_nazwe)
+            if all(w["typ"] != "OBIEKT" for w in ws):
+                m.addAction("Przenieś do…", self.ed.przenies_do)
+            m.addAction(st.standardIcon(QStyle.SP_ArrowUp), "W górę	Ctrl+↑", lambda: self.ed.przesun(-1))
+            m.addAction(st.standardIcon(QStyle.SP_ArrowDown), "W dół	Ctrl+↓", lambda: self.ed.przesun(1))
+            m.addSeparator()
+            m.addAction(st.standardIcon(QStyle.SP_TrashIcon), "Usuń	Del", self.ed.usun_wezel)
+        elif kc and kc[0] in ("WYN", "W"):
+            m.addSeparator()
+            a_paste = m.addAction("Wklej	Ctrl+V", lambda: self.ed.wklej_wezel(kc))
+            a_paste.setEnabled(ma_schowek)
+
+        m.exec(ev.globalPos())
+
 
 class EdycjaProtokolu(QWidget):
     def __init__(self, glowne, db, pid):
@@ -2882,6 +2930,9 @@ class EdycjaProtokolu(QWidget):
         self.gl, self.db, self.pid = glowne, db, pid
         self.zmiany = False
         lay = QVBoxLayout(self)
+        self.schowek_drzewa = []  # lista skopiowanych/wyciętych węzłów drzewa
+        self.schowek_wyciety = False
+
         tb = QHBoxLayout()
         tb.addWidget(btn("Zapisz", self.zapisz, QStyle.SP_DialogSaveButton))
         self.bdod = QPushButton("Dodaj wyniki ▾"); self.bdod.setIcon(self.style().standardIcon(QStyle.SP_FileDialogNewFolder))
@@ -2897,17 +2948,23 @@ class EdycjaProtokolu(QWidget):
                     sm.addAction(f'{t} – {TYPY[t]["tytul"]}', lambda t=t: self.dodaj_tabele(t))
         self.bdod.setMenu(m)
         tb.addWidget(self.bdod)
-        tb.addWidget(btn("Zmień nazwę", self.zmien_nazwe))
-        tb.addWidget(btn("Usuń element", self.usun_wezel, QStyle.SP_TrashIcon))
-        tb.addWidget(btn("W górę", lambda: self.przesun(-1), QStyle.SP_ArrowUp))
-        tb.addWidget(btn("W dół", lambda: self.przesun(1), QStyle.SP_ArrowDown))
-        tb.addWidget(btn("Przenieś do…", self.przenies_do))
-        bs = QPushButton("Sortuj ▾"); ms = QMenu(self)
+
+        self.b_zmien_nazwe = btn("Zmień nazwę", self.zmien_nazwe)
+        self.b_duplikuj = btn("Duplikuj", self.duplikuj_wezel)
+        self.b_usun = btn("Usuń element", self.usun_wezel, QStyle.SP_TrashIcon)
+        self.b_gora = btn("W górę", lambda: self.przesun(-1), QStyle.SP_ArrowUp)
+        self.b_dol = btn("W dół", lambda: self.przesun(1), QStyle.SP_ArrowDown)
+        self.b_przenies = btn("Przenieś do…", self.przenies_do)
+        for b_ctx in (self.b_zmien_nazwe, self.b_duplikuj, self.b_usun, self.b_gora, self.b_dol, self.b_przenies):
+            tb.addWidget(b_ctx)
+
+        self.b_sortuj = QPushButton("Sortuj ▾"); ms = QMenu(self)
         ms.addAction("Pomieszczenia wg nazwy (1, 2, … 10)", self.sortuj_pomieszczenia)
         ms.addAction("Pomiary w każdym pomieszczeniu wg rodzaju (SWZ, RI…)", self.sortuj_pomiary)
-        bs.setMenu(ms); tb.addWidget(bs)
-        bg_all = QPushButton("Generuj wyniki ▾")
-        bg_all.setIcon(self.style().standardIcon(QStyle.SP_CommandLink))
+        self.b_sortuj.setMenu(ms); tb.addWidget(self.b_sortuj)
+
+        self.b_generuj = QPushButton("Generuj wyniki ▾")
+        self.b_generuj.setIcon(self.style().standardIcon(QStyle.SP_CommandLink))
         mg_all = QMenu(self)
         mg_all.addAction("Kreator zbiorczy (RI, SWZ, OGL – cały obiekt)…", self.otworz_kreator_zbiorczy)
         mg_all.addSeparator()
@@ -2917,19 +2974,32 @@ class EdycjaProtokolu(QWidget):
         mg_all.addSeparator()
         mg_all.addAction("Uzupełnij puste wyniki we wszystkich tabelach", lambda: self.generuj_wszystkie_wyniki(False))
         mg_all.addAction("Nadpisz wyniki we wszystkich tabelach", lambda: self.generuj_wszystkie_wyniki(True))
-        bg_all.setMenu(mg_all)
-        tb.addWidget(bg_all)
+        self.b_generuj.setMenu(mg_all)
+        tb.addWidget(self.b_generuj)
+
         tb.addWidget(btn("Opcje wydruku…", self.opcje_wydruku))
         tb.addWidget(btn("Podgląd wydruku", self.podglad, QStyle.SP_FileDialogContentsView))
         tb.addStretch()
         tb.addWidget(btn("Zamknij", self.zamknij, QStyle.SP_DialogCloseButton))
         lay.addLayout(tb)
+
         sp = QSplitter(Qt.Horizontal)
         self.drzewo = DrzewoProtokolu(self)
         self.drzewo.currentItemChanged.connect(self.wybor_wezla)
+        self.drzewo.itemSelectionChanged.connect(self.aktualizuj_pasek_narzedzi)
         from PySide6.QtGui import QShortcut
-        for klaw, f in [("Ctrl+Up", lambda: self.przesun(-1)), ("Ctrl+Down", lambda: self.przesun(1)),
-                        ("Ctrl+Right", self.do_pomieszczenia_wyzej), ("Ctrl+Left", self.na_poziom_glowny)]:
+        for klaw, f in [
+            ("Ctrl+Up", lambda: self.przesun(-1)),
+            ("Ctrl+Down", lambda: self.przesun(1)),
+            ("Ctrl+Right", self.do_pomieszczenia_wyzej),
+            ("Ctrl+Left", self.na_poziom_glowny),
+            ("Ctrl+X", self.wytnij_wezel),
+            ("Ctrl+C", self.kopiuj_wezel),
+            ("Ctrl+V", self.wklej_wezel),
+            ("Ctrl+D", self.duplikuj_wezel),
+            ("F2", self.zmien_nazwe),
+            ("Delete", self.usun_wezel),
+        ]:
             sc = QShortcut(QKeySequence(klaw), self.drzewo); sc.setContext(Qt.WidgetShortcut); sc.activated.connect(f)
         sp.addWidget(self.drzewo)
         self.stos = QStackedWidget()
@@ -2963,7 +3033,10 @@ class EdycjaProtokolu(QWidget):
         lw.addStretch()
         for w in (self.p_nag, self.p_wyn, self.p_pom, self.p_tab, self.p_uw, self.p_dok):
             self.stos.addWidget(w)
-        sp.addWidget(self.stos); sp.setSizes([330, 1100])
+        sp.addWidget(self.stos)
+        sp.setStretchFactor(0, 0)
+        sp.setStretchFactor(1, 1)
+        sp.setSizes([460, 1000])
         lay.addWidget(sp)
         p = db.q1("SELECT * FROM protokoly WHERE id=?", (pid,))
         self.p_nag.laduj(p); self.p_uw.laduj(p); self.p_dok.laduj(pid)
@@ -3039,8 +3112,27 @@ class EdycjaProtokolu(QWidget):
         k = it.data(0, Qt.UserRole)
         return self.mapa.get(k[1]) if k and k[0] == "W" else None
 
+    def aktualizuj_pasek_narzedzi(self):
+        """Pokazuje na górnym pasku tylko przyciski pasujące do zaznaczonego elementu w drzewie."""
+        ws = self.wybrane()
+        ma_wybor = len(ws) > 0
+        tylko_jeden_obiekt = (len(ws) == 1 and ws[0]["typ"] == "OBIEKT")
+        tylko_tabele = (ma_wybor and all(w["typ"] != "OBIEKT" for w in ws))
+        ma_tabele_w_protokole = len(self.wszystkie_tabele()) > 0
+        ma_elementy_do_sortowania = len(self.korzen) > 0
+
+        self.b_zmien_nazwe.setVisible(tylko_jeden_obiekt)
+        self.b_duplikuj.setVisible(ma_wybor)
+        self.b_usun.setVisible(ma_wybor)
+        self.b_gora.setVisible(ma_wybor)
+        self.b_dol.setVisible(ma_wybor)
+        self.b_przenies.setVisible(tylko_tabele)
+        self.b_sortuj.setVisible(ma_elementy_do_sortowania)
+        self.b_generuj.setVisible(ma_tabele_w_protokole)
+
     def wybor_wezla(self, it, _prev=None):
         self.odswiez_etykiety()
+        self.aktualizuj_pasek_narzedzi()
         if not it:
             return
         k = it.data(0, Qt.UserRole)
@@ -3205,6 +3297,100 @@ class EdycjaProtokolu(QWidget):
         if poprz:
             w["params"] = dict(poprz[-1]["params"])
         self.zmieniono(); self.buduj_drzewo(w)
+
+    @staticmethod
+    def _klonuj_wezel(w, dopisek_kopia=False):
+        klon = copy.deepcopy(w)
+        klon.pop("id", None)
+        for d in klon.get("dzieci", []):
+            d.pop("id", None)
+            for r in d.get("wiersze", []):
+                r.pop("id", None)
+        for r in klon.get("wiersze", []):
+            r.pop("id", None)
+        if dopisek_kopia and klon.get("typ") == "OBIEKT":
+            # Inteligentne numerowanie: np. "Mieszkanie 01" -> "Mieszkanie 02" lub "(kopia)"
+            m = re.match(r"^(.*?)(\d+)$", klon["nazwa"].strip())
+            if m:
+                pref, num = m.group(1), m.group(2)
+                klon["nazwa"] = f"{pref}{str(int(num) + 1).zfill(len(num))}"
+            else:
+                klon["nazwa"] = klon["nazwa"].strip() + " (kopia)"
+        return klon
+
+    def wytnij_wezel(self):
+        ws = self.wybrane()
+        if not ws:
+            return
+        self.schowek_drzewa = [copy.deepcopy(w) for w in ws]
+        self.schowek_wyciety = True
+        for w in ws:
+            self._wyjmij(w)
+        self.zmieniono()
+        self.buduj_drzewo()
+
+    def kopiuj_wezel(self):
+        ws = self.wybrane()
+        if not ws:
+            return
+        self.schowek_drzewa = [copy.deepcopy(w) for w in ws]
+        self.schowek_wyciety = False
+
+    def wklej_wezel(self, kc=None):
+        if not self.schowek_drzewa:
+            return
+        dopisek = not self.schowek_wyciety
+        nowe = [self._klonuj_wezel(w, dopisek_kopia=dopisek) for w in self.schowek_drzewa]
+        if kc is None:
+            it = self.drzewo.currentItem()
+            kc = it.data(0, Qt.UserRole) if it else ("WYN", None)
+
+        cel = self.mapa.get(kc[1]) if (kc and kc[0] == "W") else None
+        if cel is None:
+            self.korzen.extend(nowe)
+        elif cel["typ"] == "OBIEKT":
+            # Jeśli wklejamy tabele na pomieszczenie -> wpadają do środka pomieszczenia;
+            # jeśli pomieszczenia -> wstawiają się zaraz pod tym pomieszczeniem
+            idx_pom = _idx(self.korzen, cel)
+            for w in nowe:
+                if w["typ"] == "OBIEKT":
+                    idx_pom += 1
+                    self.korzen.insert(idx_pom, w)
+                else:
+                    cel["dzieci"].append(w)
+        else:
+            # Cel to tabela – wstawiamy zaraz za nią (a jeśli wklejamy pomieszczenie, na poziom główny pod rodzicem)
+            lst = self.rodzic_listy(cel)
+            idx_cel = _idx(lst, cel)
+            rodz_ob = self.rodzic_obiekt(cel)
+            idx_gl = _idx(self.korzen, rodz_ob) if rodz_ob else idx_cel
+            for w in nowe:
+                if w["typ"] == "OBIEKT":
+                    idx_gl += 1
+                    self.korzen.insert(idx_gl, w)
+                else:
+                    idx_cel += 1
+                    lst.insert(idx_cel, w)
+
+        if self.schowek_wyciety:
+            self.schowek_wyciety = False
+            self.schowek_drzewa = [copy.deepcopy(w) for w in nowe]
+
+        self.zmieniono()
+        self.buduj_drzewo(nowe)
+
+    def duplikuj_wezel(self):
+        ws = self.wybrane()
+        if not ws:
+            return
+        nowe = []
+        for w in ws:
+            klon = self._klonuj_wezel(w, dopisek_kopia=True)
+            lst = self.rodzic_listy(w)
+            lst.insert(_idx(lst, w) + 1, klon)
+            nowe.append(klon)
+        self.zmieniono()
+        self.buduj_drzewo(nowe)
 
     def zmien_nazwe(self):
         w = self.akt_wezel()
