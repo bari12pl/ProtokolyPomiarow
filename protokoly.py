@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.9"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.10"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -1498,17 +1498,20 @@ class PanelTabeli(QWidget):
     def wypelnij(self):
         d = TYPY[self.w["typ"]]; kol = d["kol"]
         self.blok = True
+        self.t.clearSpans()
         self.t.setRowCount(len(self.w["wiersze"]))
         lp = 0
+        w_grupie = False
         for i, r in enumerate(self.w["wiersze"]):
             if r["rodzaj"] == "G":
-                it = QTableWidgetItem(""); it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable); it.setBackground(QColor("#E7E6E6"))
-                self.t.setItem(i, 0, it)
-                g = QTableWidgetItem(r["dane"].get("nazwa", "")); g.setBackground(QColor("#E7E6E6"))
-                f = g.font(); f.setItalic(True); g.setFont(f)
-                self.t.setItem(i, 1, g)
-                for j in range(2, len(kol) + 1):
+                w_grupie = True
+                # cały wiersz grupy scalony w jedną szarą komórkę – bez pionowych linii
+                g = QTableWidgetItem("      " + r["dane"].get("nazwa", "")); g.setBackground(QColor("#E7E6E6"))
+                f = g.font(); f.setItalic(True); f.setBold(True); g.setFont(f)
+                self.t.setItem(i, 0, g)
+                for j in range(1, len(kol) + 1):
                     x = QTableWidgetItem(""); x.setFlags(Qt.ItemIsEnabled); x.setBackground(QColor("#E7E6E6")); self.t.setItem(i, j, x)
+                self.t.setSpan(i, 0, 1, len(kol) + 1)
                 continue
             lp += 1
             oblicz(self.w["typ"], self.w["params"], r["dane"])
@@ -1517,6 +1520,8 @@ class PanelTabeli(QWidget):
             for j, (k, h, rodz) in enumerate(kol, 1):
                 v = r["dane"].get(k)
                 x = QTableWidgetItem(fmt(v) if isinstance(v, (int, float)) else ("" if v is None else str(v)))
+                if k == "nazwa" and w_grupie:
+                    x.setText("     " + x.text())  # wcięcie obwodu pod grupą
                 if rodz == "c" or rodz in ("zab", "rcd") and False:
                     x.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable); x.setBackground(QColor("#F2F2F2"))
                 if rodz != "t" and k != "nazwa":
@@ -1527,13 +1532,16 @@ class PanelTabeli(QWidget):
         self.blok = False
 
     def zmiana_komorki(self, i, j):
-        if self.blok or self.w is None or j == 0:
+        if self.blok or self.w is None:
             return
         r = self.w["wiersze"][i]
         if r["rodzaj"] == "G":
-            if j == 1:
-                r["dane"]["nazwa"] = self.t.item(i, j).text()
+            if j == 0:
+                r["dane"]["nazwa"] = self.t.item(i, j).text().strip()
                 self.ed.zmieniono()
+                QTimer.singleShot(0, self.wypelnij)
+            return
+        if j == 0:
             return
         k, h, rodz = TYPY[self.w["typ"]]["kol"][j - 1]
         if rodz == "c":
@@ -2281,10 +2289,12 @@ def html_protokolu(db, pid, strony=None):
         kol = [k for k in d["kol"] if k[0] != "uw"]
         h.append('<table class="t" width="100%" cellspacing="0"><tr><th>Lp</th>' + "".join(("<th width='22%'>" if k[0] == "nazwa" else "<th>") + e(k[1]) + "</th>" for k in kol) + "</tr>")
         lp = 0
+        w_gr = False
         uwagi_wierszy = []
         for r in t["wiersze"]:
             if r["rodzaj"] == "G":
-                h.append(f'<tr class="g"><td></td><td colspan="{len(kol)}"><i>{e(r["dane"].get("nazwa", ""))}</i></td></tr>')
+                h.append(f'<tr class="g"><td colspan="{len(kol) + 1}"><b><i>&nbsp;&nbsp;{e(r["dane"].get("nazwa", ""))}</i></b></td></tr>')
+                w_gr = True
                 continue
             lp += 1
             dd = oblicz(t["typ"], t["params"], dict(r["dane"]))
@@ -2298,7 +2308,7 @@ def html_protokolu(db, pid, strony=None):
                     s = s.replace(".", ",")
                 cl = ' class="nie"' if k == "ocena" and s == "Nie" else ""
                 al = "" if k == "nazwa" else ' align="center"'
-                cells.append(f"<td{al}{cl}>{e(s)}</td>")
+                cells.append(f"<td{al}{cl}>{'&nbsp;&nbsp;&nbsp;&nbsp;' if k == 'nazwa' and w_gr else ''}{e(s)}</td>")
             h.append(f'<tr><td align="center">{lp}</td>' + "".join(cells) + "</tr>")
         h.append("</table>")
         h.append(f'<p class="leg">Legenda: {e(d["legenda"])}</p>')
