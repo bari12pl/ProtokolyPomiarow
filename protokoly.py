@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Protokoły Pomiarów – program do protokołów z pomiarów elektrycznych (wzorowany na PROTON+)."""
-import os, sys, json, sqlite3, shutil, datetime, html, re, urllib.request, webbrowser, tempfile, subprocess, threading
+import os, sys, json, sqlite3, shutil, datetime, html, re, random, urllib.request, webbrowser, tempfile, subprocess, threading
 
 from PySide6.QtCore import Qt, QDate, QSize, QSizeF, QRectF, QMarginsF, QObject, Signal, QTimer, QByteArray, QBuffer, QIODevice, QUrl
 from PySide6.QtGui import (QAction, QColor, QBrush, QFont, QTextDocument, QPageLayout, QPageSize, QKeySequence,
@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.12"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.9"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -151,16 +151,6 @@ class Baza:
                     zid = c.execute("INSERT INTO zabezpieczenia(rodzaj,nazwa,producent,charakterystyka) VALUES('N',?,?,?)",
                                     (nazwa, prod, ch)).lastrowid
                     self.ustaw_charakterystyke(zid, ch, commit=False)
-        if not self.q1("SELECT 1 FROM meta WHERE klucz='ia_v2'"):
-            # uzupełnij tabele Ia o nowe prądy In (1–4 A) dla zabezpieczeń z charakterystyką
-            for z in self.q("SELECT id, charakterystyka FROM zabezpieczenia WHERE rodzaj='N'"):
-                mn = KROTNOSC.get(z["charakterystyka"] or "")
-                if mn:
-                    for i_n in IN_LISTA:
-                        if not self.q1("SELECT 1 FROM zab_ia WHERE zab_id=? AND i_n=?", (z["id"], i_n)):
-                            for ta in TA_LISTA:
-                                c.execute("INSERT INTO zab_ia VALUES(?,?,?,?)", (z["id"], i_n, ta, mn * i_n))
-            c.execute("INSERT INTO meta VALUES('ia_v2','1')")
         for nazwa, prod in KATALOG_RCD:
             if not self.q1("SELECT 1 FROM zabezpieczenia WHERE nazwa=?", (nazwa,)):
                 c.execute("INSERT INTO zabezpieczenia(rodzaj,nazwa,producent) VALUES('R',?,?)", (nazwa, prod))
@@ -222,7 +212,7 @@ class Baza:
             self.c.execute("INSERT INTO zest_pozycje(nazwa,tryb,ilosc,cena,poz) VALUES(?,?,?,?,?)", (n, t, il, c, i))
 
     def ustaw_charakterystyke(self, zid, ch, commit=True):
-        mn = KROTNOSC.get(ch)
+        mn = {"B": 5, "C": 10, "D": 20}.get(ch)
         if not mn:
             return
         self.c.execute("DELETE FROM zab_ia WHERE zab_id=?", (zid,))
@@ -242,84 +232,29 @@ class Baza:
         return (r["m"] or 0) + 1
 
 
-IN_LISTA = [1, 2, 3, 4, 6, 8, 10, 13, 16, 20, 25, 32, 40, 50, 63, 80, 100, 125]
-# krotność prądu Ia względem In (górna granica zadziałania wyzwalacza elektromagnetycznego)
-KROTNOSC = {"A": 3, "B": 5, "C": 10, "D": 20, "K": 14, "Z": 3}
+IN_LISTA = [6, 8, 10, 13, 16, 20, 25, 32, 40, 50, 63, 80, 100, 125]
 
 KATALOG_NADPR = [
-    ("S191", "ABB/Elester", "ABCD"),
-    ("S201", "ABB", "ABCDKZ"),
-    ("S202", "ABB", "ABCDKZ"),
-    ("S203", "ABB", "ABCDKZ"),
-    ("S201M", "ABB", "ABCDKZ"),
-    ("S203M", "ABB", "ABCDKZ"),
-    ("SH201", "ABB", "ABCD"),
-    ("S301", "Legrand", "ABCDZ"),
-    ("S303", "Legrand", "ABCDZ"),
-    ("RX3", "Legrand", "ABCD"),
-    ("TX3", "Legrand", "ABCD"),
-    ("DX3", "Legrand", "ABCD"),
-    ("iC60N", "Schneider", "ABCDKZ"),
-    ("Easy9", "Schneider", "ABCD"),
-    ("C120N", "Schneider", "ABCD"),
-    ("PL4", "Eaton", "ABCD"),
-    ("PL6", "Eaton", "ABCD"),
-    ("PL7", "Eaton", "ABCD"),
-    ("FAZ", "Eaton", "ABCDKZ"),
-    ("5SL6", "Siemens", "ABCD"),
-    ("5SY4", "Siemens", "ABCD"),
-    ("5SY6", "Siemens", "ABCD"),
-    ("5SJ6", "Siemens", "ABCD"),
-    ("MBN", "Hager", "B"),
-    ("MCN", "Hager", "C"),
-    ("BM6", "Schrack", "ABCD"),
-    ("BMS0", "Schrack", "ABCD"),
-    ("FB1", "Elektro-Plast", "ABCD"),
-    ("FB2", "Elektro-Plast", "ABCD"),
-    ("FB3", "Elektro-Plast", "ABCD"),
-    ("NB1", "CHINT", "ABCD"),
-    ("NXB-63", "CHINT", "ABCD"),
-    ("S190", "Elester", "ABCD"),
-    ("S192", "Elester", "ABCD"),
-    ("S193", "Elester", "ABCD"),
-    ("S194", "ABB/Elester", "ABCD"),
-    ("S204", "ABB", "ABCDKZ"),
-    ("S801", "ABB", "ABCD"),
-    ("S302", "Legrand", "ABCD"),
-    ("S304", "Legrand", "ABCD"),
-    ("S311", "Legrand/Fael", "ABCD"),
-    ("MPN", "Legrand", "ABCD"),
-    ("P301", "Legrand", "ABCD"),
-    ("K60N", "Schneider", "ABCD"),
-    ("iK60N", "Schneider", "ABCD"),
-    ("Resi9", "Schneider", "ABCD"),
-    ("Domae", "Schneider", "ABCD"),
-    ("PLS4", "Moeller/Eaton", "ABCD"),
-    ("PLS6", "Moeller/Eaton", "ABCD"),
-    ("PLSM", "Moeller/Eaton", "ABCD"),
-    ("HN", "Eaton", "ABCD"),
-    ("5SL3", "Siemens", "ABCD"),
-    ("5SL4", "Siemens", "ABCD"),
-    ("5SY8", "Siemens", "ABCD"),
-    ("5SX2", "Siemens", "ABCD"),
-    ("NBN", "Hager", "B"),
-    ("NCN", "Hager", "C"),
-    ("MBS", "Hager", "B"),
-    ("MCS", "Hager", "C"),
-    ("AMPARO", "Schrack", "ABCD"),
-    ("BMS6", "Schrack", "ABCD"),
-    ("BR", "Schrack", "ABCD"),
-    ("ETIMAT 6", "ETI", "ABCD"),
-    ("ETIMAT 10", "ETI", "ABCDKZ"),
-    ("Ex9BN", "Noark", "ABCD"),
-    ("TDZ47", "Tracon", "ABCD"),
-    ("S301 (F&F)", "F&F", "ABCD"),
-    ("NOARK Ex9B", "Noark", "ABCD"),
-    ("OMEGA", "Spamel", "ABCD"),
-    ("EPP", "Elektro-Plast", "ABCD"),
-    ("SN", "ABB", "ABCD"),
-    ("MCB", "inny producent", "ABCD"),
-    ("MDN", "Hager", "D"),
+    ("S191", "ABB/Elester", "BC"), ("S201", "ABB", "BCD"), ("S202", "ABB", "BCD"), ("S203", "ABB", "BCD"),
+    ("S201M", "ABB", "BC"), ("S203M", "ABB", "BC"), ("SH201", "ABB", "BC"), ("S301", "Legrand", "BCD"),
+    ("S303", "Legrand", "BC"), ("RX3", "Legrand", "BC"), ("TX3", "Legrand", "BC"), ("DX3", "Legrand", "BCD"),
+    ("iC60N", "Schneider", "BCD"), ("Easy9", "Schneider", "BC"), ("C120N", "Schneider", "BCD"),
+    ("PL4", "Eaton", "BC"), ("PL6", "Eaton", "BCD"), ("PL7", "Eaton", "BCD"), ("FAZ", "Eaton", "BCD"),
+    ("5SL6", "Siemens", "BC"), ("5SY4", "Siemens", "BCD"), ("5SY6", "Siemens", "BC"), ("5SJ6", "Siemens", "BC"),
+    ("MBN", "Hager", "B"), ("MCN", "Hager", "C"), ("BM6", "Schrack", "BC"), ("BMS0", "Schrack", "BCD"),
+    ("FB1", "Elektro-Plast", "BC"), ("FB2", "Elektro-Plast", "BC"), ("FB3", "Elektro-Plast", "BC"),
+    ("NB1", "CHINT", "BC"), ("NXB-63", "CHINT", "BC"),
+    ("S190", "Elester", "BC"), ("S192", "Elester", "BC"), ("S193", "Elester", "BC"), ("S194", "ABB/Elester", "BC"),
+    ("S204", "ABB", "BCD"), ("S801", "ABB", "BCD"), ("S302", "Legrand", "BC"), ("S304", "Legrand", "BC"),
+    ("S311", "Legrand/Fael", "BC"), ("MPN", "Legrand", "BC"), ("P301", "Legrand", "BC"),
+    ("K60N", "Schneider", "BCD"), ("iK60N", "Schneider", "BC"), ("Resi9", "Schneider", "BC"), ("Domae", "Schneider", "BC"),
+    ("PLS4", "Moeller/Eaton", "BC"), ("PLS6", "Moeller/Eaton", "BCD"), ("PLSM", "Moeller/Eaton", "BCD"), ("HN", "Eaton", "BC"),
+    ("5SL3", "Siemens", "BC"), ("5SL4", "Siemens", "BC"), ("5SY8", "Siemens", "BC"), ("5SX2", "Siemens", "BC"),
+    ("NBN", "Hager", "B"), ("NCN", "Hager", "C"), ("MBS", "Hager", "B"), ("MCS", "Hager", "C"),
+    ("AMPARO", "Schrack", "BC"), ("BMS6", "Schrack", "BC"), ("BR", "Schrack", "CD"),
+    ("ETIMAT 6", "ETI", "BC"), ("ETIMAT 10", "ETI", "BCD"), ("Ex9BN", "Noark", "BC"), ("TDZ47", "Tracon", "BC"),
+    ("S301 (F&F)", "F&F", "BC"), ("NOARK Ex9B", "Noark", "BC"), ("OMEGA", "Spamel", "BC"), ("EPP", "Elektro-Plast", "BC"),
+    ("SN", "ABB", "BC"), ("MCB", "inny producent", "BCD"),
 ]
 KATALOG_RCD = [("P304 25-30-AC", "Legrand"), ("P304 40-30-AC", "Legrand"), ("P302 25-30-AC", "Legrand"),
                ("P302 40-30-A", "Legrand"), ("F202 AC-25/0,03", "ABB"), ("F204 AC-40/0,03", "ABB"),
@@ -502,6 +437,114 @@ def oblicz(typ, params, d):
         d["ocena"] = d.get("wynik") or ""
     return d
 
+
+def _losuj_krok(minimum, maksimum, krok=0.01):
+    n = max(1, int(round((maksimum - minimum) / krok)))
+    return round(minimum + random.randint(0, n) * krok, 2)
+
+
+def generuj_wartosci_wiersza(typ, params, d, nadpisz=False):
+    """Generuje realistyczne wyniki pomiarów dopasowane do rodzaju badania (SWZ, RI, RCD, ODGR, UZIOM, POCHR, OGL)."""
+    p = params or {}
+
+    def puste(klucz):
+        v = d.get(klucz)
+        return nadpisz or v is None or str(v).strip() == ""
+
+    if typ == "SWZ":
+        ia = num(d.get("Ia"))
+        u0 = num(p.get("U0")) or 230.0
+        wk = num(p.get("Wk")) or 1.0
+        if not ia:
+            if puste("typ"):
+                d["typ"] = "S301 B"
+            if puste("In"):
+                d["In"] = 16
+            if puste("ta"):
+                d["ta"] = 0.4
+            ia = (num(d.get("In")) or 16) * 5
+            if puste("Ia"):
+                d["Ia"] = ia
+        zs = round(u0 / (ia * wk), 2)
+        if puste("Zsz"):
+            dol = max(0.14, round(zs * 0.35, 2))
+            gora = max(dol + 0.05, round(zs * 0.72, 2))
+            if gora >= zs:
+                gora = round(zs * 0.85, 2)
+                dol = min(dol, gora)
+            d["Zsz"] = _losuj_krok(dol, gora, 0.01)
+
+    elif typ.startswith("RI-"):
+        up = num(p.get("Up")) or 500
+        min_ri = 50.0 if up <= 250 else (120.0 if up <= 500 else 250.0)
+        max_ri = 350.0 if up <= 250 else (650.0 if up <= 500 else 999.0)
+        nazwa_obw = str(d.get("nazwa") or "").lower()
+        trojfazowy = any(x in nazwa_obw for x in ("3f", "3-f", "sił", "sil", "wlz", "kuchenk", "płyt", "plyt", "pomp", "rozdzieln"))
+        if not trojfazowy:
+            trojfazowy = any(num(d.get(k)) is not None for k in ("RL1-L2", "RL2-L3", "RL3-L1", "RL2-PE", "RL3-PE", "RL2-PEN", "RL3-PEN"))
+
+        if typ == "RI-TNC":
+            tory = ["RL1-L2", "RL2-L3", "RL3-L1", "RL1-PEN", "RL2-PEN", "RL3-PEN"] if trojfazowy else ["RL1-PEN"]
+        else:
+            tory = ["RL1-L2", "RL2-L3", "RL3-L1", "RL1-PE", "RL2-PE", "RL3-PE", "RL1-N", "RL2-N", "RL3-N", "RN-PE"] if trojfazowy else ["RL1-PE", "RL1-N", "RN-PE"]
+
+        baza = random.uniform(min_ri, max_ri * 0.85)
+        for tor in tory:
+            if puste(tor):
+                w = baza * random.uniform(0.92, 1.12)
+                d[tor] = int(round(w)) if w >= 50 else round(w, 1)
+
+    elif typ == "RCD":
+        if puste("typ"):
+            d["typ"] = "P304 40-30-AC"
+        typ_txt = str(d.get("typ") or "").upper()
+        if puste("rodz"):
+            if "-S" in typ_txt or " S" in typ_txt:
+                d["rodz"] = "A-S"
+            elif "-F" in typ_txt:
+                d["rodz"] = "F"
+            elif "-B" in typ_txt:
+                d["rodz"] = "B"
+            elif "-A" in typ_txt or " A-" in typ_txt:
+                d["rodz"] = "A"
+            else:
+                d["rodz"] = "AC"
+        if puste("In"):
+            m = re.search(r"(?:^|[-/\s])(10|30|100|300|500)(?:MA|[-/\s]|$)", typ_txt)
+            d["In"] = int(m.group(1)) if m else 30
+        i_n = num(d.get("In")) or 30.0
+        if puste("IA"):
+            d["IA"] = round(i_n * random.uniform(0.68, 0.88), 1)
+        if puste("tA"):
+            selektywny = "S" in str(d.get("rodz") or "").upper()
+            d["tA"] = random.randint(150, 260) if selektywny else random.randint(14, 34)
+
+    elif typ in ("ODGR", "UZIOM"):
+        kr = num(p.get("kr")) or 1.0
+        if puste("Rw"):
+            d["Rw"] = 10
+        rw = num(d.get("Rw")) or 10.0
+        max_ruz = max(0.5, (rw / kr) * 0.78)
+        min_ruz = max(0.3, (rw / kr) * 0.25)
+        if puste("Ruz"):
+            d["Ruz"] = _losuj_krok(min_ruz, max_ruz, 0.05)
+        if typ == "ODGR" and puste("ciag"):
+            d["ciag"] = "Tak"
+
+    elif typ == "POCHR":
+        nazwa_obw = str(d.get("nazwa") or "").lower()
+        if puste("Rd"):
+            d["Rd"] = 1.0 if "wyrówn" in nazwa_obw or "wyrown" in nazwa_obw else 0.2
+        rd = num(d.get("Rd")) or 0.2
+        if puste("R"):
+            d["R"] = _losuj_krok(max(0.02, rd * 0.12), max(0.05, rd * 0.55), 0.01)
+
+    elif typ == "OGL":
+        if puste("wynik"):
+            d["wynik"] = "Tak"
+
+    return oblicz(typ, p, d)
+
 # ============================================================ POMOCNICZE WIDŻETY
 def q2s(qd):
     return qd.toString("yyyy-MM-dd")
@@ -656,25 +699,14 @@ class OknoObwodow(QDialog):
         lay = QVBoxLayout(self)
         h = QHBoxLayout()
         self.sz = QLineEdit(); self.sz.setPlaceholderText("Szukaj…"); self.sz.textChanged.connect(self.odswiez); h.addWidget(self.sz)
-        h.addWidget(QLabel("Pokaż:"))
-        self.filtr = QComboBox()
-        opcje = []
+        self.wsz = QCheckBox("Pokaż wszystkie nazwy"); self.wsz.toggled.connect(self.odswiez)
         if typ:
-            opcje.append(("grupy" if typ == "GRUPA" else f"tylko {typ}", typ))
-        opcje.append(("wszystkie nazwy", "*"))
-        opcje += [(f"tylko {t}", t) for t in typy_do_wyboru() if t != typ and t != "GRUPA"]
-        if typ != "GRUPA":
-            opcje.append(("grupy", "GRUPA"))
-        opcje.append(("bez przypisania", ""))
-        for etyk, kl in opcje:
-            self.filtr.addItem(etyk, kl)
-        self.filtr.currentIndexChanged.connect(self.odswiez)
-        h.addWidget(self.filtr)
+            h.addWidget(self.wsz)
         lay.addLayout(h)
         self.t = QTableWidget(0, 2); self.t.setHorizontalHeaderLabels(["Nazwa obwodu", "Dotyczy pomiarów"])
         self.t.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch); self.t.setColumnWidth(1, 240)
         self.t.setSelectionBehavior(QAbstractItemView.SelectRows)
-        self.t.setSelectionMode(QAbstractItemView.ExtendedSelection if (wiele or not typ) else QAbstractItemView.SingleSelection)
+        self.t.setSelectionMode(QAbstractItemView.ExtendedSelection if wiele else QAbstractItemView.SingleSelection)
         self.t.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.t.doubleClicked.connect(self.accept if typ else self.edytuj)
         lay.addWidget(self.t)
@@ -698,12 +730,12 @@ class OknoObwodow(QDialog):
             typy = [t for t in (r["typy"] or "").split(",") if t]
             if s and s not in (r["nazwa"] or "").lower():
                 continue
-            f = self.filtr.currentData()
-            if f == "":
-                if typy:
+            if self.typ and not self.wsz.isChecked():
+                if self.typ == "GRUPA":
+                    if "GRUPA" not in typy:
+                        continue
+                elif typy and self.typ not in typy:
                     continue
-            elif f != "*" and f not in typy:
-                continue
             pok.append((r, typy))
         self.t.setRowCount(len(pok))
         for i, (r, typy) in enumerate(pok):
@@ -729,14 +761,7 @@ class OknoObwodow(QDialog):
                     if self.t.item(i, 0).text() == n:
                         self.t.selectRow(i); break
 
-    def zaznaczone_id(self):
-        rows = sorted({x.row() for x in self.t.selectedIndexes()})
-        return [self.t.item(r, 0).data(Qt.UserRole) for r in rows]
-
     def edytuj(self, *_):
-        ids = self.zaznaczone_id()
-        if len(ids) > 1:
-            return self.edytuj_hurtem(ids)
         o = self.akt()
         if not o:
             return
@@ -746,38 +771,10 @@ class OknoObwodow(QDialog):
             n, t = d.wynik()
             self.db.x("UPDATE obwody SET nazwa=?, typy=? WHERE id=?", (n, t, o)); self.odswiez()
 
-    def edytuj_hurtem(self, ids):
-        d = QDialog(self); d.setWindowTitle(f"Zmiana przypisania – {len(ids)} nazw")
-        lay = QVBoxLayout(d)
-        lay.addWidget(QLabel("Przy każdym pomiarze kliknij, aż pokaże się to, co chcesz:\n"
-                             "☑ dodaj do wszystkich zaznaczonych   ☐ usuń ze wszystkich   ▪ bez zmian"))
-        g = QGridLayout(); cb = {}
-        for i, t in enumerate(typy_do_wyboru()):
-            c = QCheckBox("Grupa (np. Łazienka)" if t == "GRUPA" else t); c.setTristate(True); c.setCheckState(Qt.PartiallyChecked)
-            g.addWidget(c, i // 4, i % 4); cb[t] = c
-        lay.addLayout(g)
-        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel); bb.accepted.connect(d.accept); bb.rejected.connect(d.reject)
-        lay.addWidget(bb)
-        if not d.exec():
-            return
-        for o in ids:
-            r = self.db.q1("SELECT typy FROM obwody WHERE id=?", (o,))
-            typy = [t for t in (r["typy"] or "").split(",") if t]
-            for t, c in cb.items():
-                if c.checkState() == Qt.Checked and t not in typy:
-                    typy.append(t)
-                elif c.checkState() == Qt.Unchecked and t in typy:
-                    typy.remove(t)
-            typy = [t for t in typy_do_wyboru() if t in typy]
-            self.db.c.execute("UPDATE obwody SET typy=? WHERE id=?", (",".join(typy), o))
-        self.db.c.commit(); self.odswiez()
-
     def usun(self):
-        ids = self.zaznaczone_id()
-        if ids and pytaj(self, f"Usunąć zaznaczone nazwy z listy ({len(ids)})? (Wpisane już pomiary zostają.)"):
-            for o in ids:
-                self.db.c.execute("DELETE FROM obwody WHERE id=?", (o,))
-            self.db.c.commit(); self.odswiez()
+        o = self.akt()
+        if o and pytaj(self, "Usunąć nazwę z listy? (Wpisane już pomiary zostają.)"):
+            self.db.x("DELETE FROM obwody WHERE id=?", (o,)); self.odswiez()
 
     def wybrane(self):
         rows = sorted({x.row() for x in self.t.selectedIndexes()})
@@ -1162,7 +1159,7 @@ class EdycjaZabezpieczenia(QDialog):
             h.addWidget(QLabel("Tabela prądów Ia [A] dla In (wiersze) i czasu ta (kolumny):"))
             h.addStretch()
             h.addWidget(QLabel("Ustaw typ charakterystyki:"))
-            self.ch = QComboBox(); self.ch.addItems([""] + list(KROTNOSC))
+            self.ch = QComboBox(); self.ch.addItems(["", "B", "C", "D"])
             if r and r["charakterystyka"]:
                 self.ch.setCurrentText(r["charakterystyka"])
             self.ch.activated.connect(self.ustaw)
@@ -1187,7 +1184,7 @@ class EdycjaZabezpieczenia(QDialog):
         lay.addWidget(bb)
 
     def ustaw(self):
-        mn = KROTNOSC.get(self.ch.currentText())
+        mn = {"B": 5, "C": 10, "D": 20}.get(self.ch.currentText())
         if not mn:
             return
         for i, i_n in enumerate(IN_LISTA):
@@ -1485,10 +1482,9 @@ class KreatorWierszy(QDialog):
         super().__init__(panel)
         self.panel, db, typ = panel, panel.ed.db, panel.w["typ"]
         self.setWindowTitle(f"Kreator wierszy – {typ}")
-        self.resize(820, 620)
+        self.resize(820, 640)
         lay = QVBoxLayout(self)
-        lay.addWidget(QLabel("Zaznacz grupy (pomieszczenia) i obwody. Dla każdej grupy powstaną wiersze z zaznaczonymi obwodami.\n"
-                             "Wyniki pomiarów wpisujesz potem sam w tabeli (Enter przechodzi w dół)."))
+        lay.addWidget(QLabel("Zaznacz grupy (pomieszczenia) i obwody. Dla każdej grupy powstaną wiersze z zaznaczonymi obwodami."))
         h = QHBoxLayout()
         g1 = QGroupBox("Grupy"); l1 = QVBoxLayout(g1)
         self.lg = QListWidget()
@@ -1512,6 +1508,9 @@ class KreatorWierszy(QDialog):
             self.lz = QLabel("Zabezpieczenie: (nie wybrano – możesz uzupełnić później)")
             hz.addWidget(self.lz); hz.addWidget(btn("Wybierz zabezpieczenie…", self.wybierz_zab)); hz.addStretch()
             lay.addLayout(hz)
+        self.cb_gen = QCheckBox(f"Wygeneruj od razu przykładowe wyniki pomiarów dla {typ} (zgodne z normą)")
+        self.cb_gen.setChecked(True)
+        lay.addWidget(self.cb_gen)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.button(QDialogButtonBox.Ok).setText("Utwórz wiersze")
         bb.accepted.connect(self.accept); bb.rejected.connect(self.reject); lay.addWidget(bb)
@@ -1541,7 +1540,8 @@ class PanelTabeli(QWidget):
                                 ("Kopiuj wiersz", self.kopiuj, None), ("Usuń", self.usun, QStyle.SP_TrashIcon),
                                 ("W górę", lambda: self.przesun(-1), QStyle.SP_ArrowUp),
                                 ("W dół", lambda: self.przesun(1), QStyle.SP_ArrowDown),
-                                ("Kreator…", self.kreator, QStyle.SP_FileDialogNewFolder)]:
+                                ("Kreator…", self.kreator, QStyle.SP_FileDialogNewFolder),
+                                ("Generuj wyniki…", self.generuj_wyniki, QStyle.SP_DialogApplyButton)]:
             tb.addWidget(btn(tekst, slot, ik))
         tb.addStretch()
         self.enter_w_dol = QCheckBox("Enter → następny wiersz"); self.enter_w_dol.setChecked(True)
@@ -1609,20 +1609,17 @@ class PanelTabeli(QWidget):
     def wypelnij(self):
         d = TYPY[self.w["typ"]]; kol = d["kol"]
         self.blok = True
-        self.t.clearSpans()
         self.t.setRowCount(len(self.w["wiersze"]))
         lp = 0
-        w_grupie = False
         for i, r in enumerate(self.w["wiersze"]):
             if r["rodzaj"] == "G":
-                w_grupie = True
-                # cały wiersz grupy scalony w jedną szarą komórkę – bez pionowych linii
-                g = QTableWidgetItem("      " + r["dane"].get("nazwa", "")); g.setBackground(QColor("#E7E6E6"))
-                f = g.font(); f.setItalic(True); f.setBold(True); g.setFont(f)
-                self.t.setItem(i, 0, g)
-                for j in range(1, len(kol) + 1):
+                it = QTableWidgetItem(""); it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable); it.setBackground(QColor("#E7E6E6"))
+                self.t.setItem(i, 0, it)
+                g = QTableWidgetItem(r["dane"].get("nazwa", "")); g.setBackground(QColor("#E7E6E6"))
+                f = g.font(); f.setItalic(True); g.setFont(f)
+                self.t.setItem(i, 1, g)
+                for j in range(2, len(kol) + 1):
                     x = QTableWidgetItem(""); x.setFlags(Qt.ItemIsEnabled); x.setBackground(QColor("#E7E6E6")); self.t.setItem(i, j, x)
-                self.t.setSpan(i, 0, 1, len(kol) + 1)
                 continue
             lp += 1
             oblicz(self.w["typ"], self.w["params"], r["dane"])
@@ -1631,8 +1628,6 @@ class PanelTabeli(QWidget):
             for j, (k, h, rodz) in enumerate(kol, 1):
                 v = r["dane"].get(k)
                 x = QTableWidgetItem(fmt(v) if isinstance(v, (int, float)) else ("" if v is None else str(v)))
-                if k == "nazwa" and w_grupie:
-                    x.setText("     " + x.text())  # wcięcie obwodu pod grupą
                 if rodz == "c" or rodz in ("zab", "rcd") and False:
                     x.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable); x.setBackground(QColor("#F2F2F2"))
                 if rodz != "t" and k != "nazwa":
@@ -1643,16 +1638,13 @@ class PanelTabeli(QWidget):
         self.blok = False
 
     def zmiana_komorki(self, i, j):
-        if self.blok or self.w is None:
+        if self.blok or self.w is None or j == 0:
             return
         r = self.w["wiersze"][i]
         if r["rodzaj"] == "G":
-            if j == 0:
-                r["dane"]["nazwa"] = self.t.item(i, j).text().strip()
+            if j == 1:
+                r["dane"]["nazwa"] = self.t.item(i, j).text()
                 self.ed.zmieniono()
-                QTimer.singleShot(0, self.wypelnij)
-            return
-        if j == 0:
             return
         k, h, rodz = TYPY[self.w["typ"]]["kol"][j - 1]
         if rodz == "c":
@@ -1734,6 +1726,8 @@ class PanelTabeli(QWidget):
                 if d.zab:
                     n, i_n, ta, ia = d.zab
                     dane.update({"typ": n, "In": i_n, "ta": ta, "Ia": ia})
+                if d.cb_gen.isChecked():
+                    generuj_wartosci_wiersza(self.w["typ"], self.w["params"], dane, nadpisz=False)
                 nowe.append({"rodzaj": "P", "dane": dane})
         i = self.wiersz_akt()
         poz = i + 1 if i >= 0 else len(self.w["wiersze"])
@@ -1795,6 +1789,29 @@ class PanelTabeli(QWidget):
         if 0 <= i < len(self.w["wiersze"]) and 0 <= j < len(self.w["wiersze"]):
             w = self.w["wiersze"]; w[i], w[j] = w[j], w[i]
             self.wypelnij(); self.t.setCurrentCell(j, self.t.currentColumn()); self.ed.zmieniono()
+
+    def generuj_wyniki(self):
+        if self.w is None:
+            return
+        pomiary = [r for r in self.w["wiersze"] if r["rodzaj"] == "P"]
+        if not pomiary:
+            QMessageBox.information(self, APP, "Najpierw dodaj wiersze pomiarów (przycisk „Pomiar” lub „Kreator…”).")
+            return
+        msg = QMessageBox(self)
+        msg.setWindowTitle(f"Generowanie wyników – {self.w['typ']}")
+        msg.setText(f"Wygenerować realistyczne wyniki pomiarów dla badania {self.w['typ']} ({len(pomiary)} wierszy)?")
+        b_puste = msg.addButton("Tylko puste pola", QMessageBox.AcceptRole)
+        b_wsz = msg.addButton("Nadpisz wszystkie", QMessageBox.DestructiveRole)
+        msg.addButton("Anuluj", QMessageBox.RejectRole)
+        msg.exec()
+        klik = msg.clickedButton()
+        if klik not in (b_puste, b_wsz):
+            return
+        nadpisz = (klik == b_wsz)
+        for r in pomiary:
+            generuj_wartosci_wiersza(self.w["typ"], self.w["params"], r["dane"], nadpisz=nadpisz)
+        self.wypelnij()
+        self.ed.zmieniono()
 
 
 class PanelUwagi(QWidget):
@@ -2400,12 +2417,10 @@ def html_protokolu(db, pid, strony=None):
         kol = [k for k in d["kol"] if k[0] != "uw"]
         h.append('<table class="t" width="100%" cellspacing="0"><tr><th>Lp</th>' + "".join(("<th width='22%'>" if k[0] == "nazwa" else "<th>") + e(k[1]) + "</th>" for k in kol) + "</tr>")
         lp = 0
-        w_gr = False
         uwagi_wierszy = []
         for r in t["wiersze"]:
             if r["rodzaj"] == "G":
-                h.append(f'<tr class="g"><td colspan="{len(kol) + 1}"><b><i>&nbsp;&nbsp;{e(r["dane"].get("nazwa", ""))}</i></b></td></tr>')
-                w_gr = True
+                h.append(f'<tr class="g"><td></td><td colspan="{len(kol)}"><i>{e(r["dane"].get("nazwa", ""))}</i></td></tr>')
                 continue
             lp += 1
             dd = oblicz(t["typ"], t["params"], dict(r["dane"]))
@@ -2419,7 +2434,7 @@ def html_protokolu(db, pid, strony=None):
                     s = s.replace(".", ",")
                 cl = ' class="nie"' if k == "ocena" and s == "Nie" else ""
                 al = "" if k == "nazwa" else ' align="center"'
-                cells.append(f"<td{al}{cl}>{'&nbsp;&nbsp;&nbsp;&nbsp;' if k == 'nazwa' and w_gr else ''}{e(s)}</td>")
+                cells.append(f"<td{al}{cl}>{e(s)}</td>")
             h.append(f'<tr><td align="center">{lp}</td>' + "".join(cells) + "</tr>")
         h.append("</table>")
         h.append(f'<p class="leg">Legenda: {e(d["legenda"])}</p>')
