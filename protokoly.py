@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.8"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.9"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -2209,15 +2209,49 @@ def html_protokolu(db, pid, strony=None):
     h.append(f'<p style="font-size:16pt; margin-left:40px">Pomiary wykonali<br>' + "<br>".join(e(x) for x in wyk) + "</p>")
     if pieczatki:
         h.append(f'<p style="margin-left:40px">{pieczatki}</p>')
+    # --- plan wyników (kolejność, nagłówki, nowe strony) – wspólny dla spisu treści i wydruku
+    op = opcje_druku(p)
+    tab = [(o, t) for o, t in tabele if t["wiersze"]]
+    if op["kolejnosc"] == "rodzaje":
+        kol_typ = {t: i for i, t in enumerate(KOLEJNOSC_TYPOW)}
+        tab = sorted(tab, key=lambda x: kol_typ.get(x[1]["typ"], 99))  # stabilne – pomieszczenia zostają po kolei
+    idx_o = {}
+    plan, spis = [], []
+    ost_o, ost_typ = object(), None
+    for n, (o, t) in enumerate(tab):
+        oi = idx_o.setdefault(id(o), len(idx_o)) if o is not None else None
+        tytul = TYPY[t["typ"]]["tytul"]
+        nag = []  # (poziom h2/h3, tekst, klucz, nowa_strona)
+        if op["kolejnosc"] == "rodzaje":
+            if t["typ"] != ost_typ:
+                k = "t_" + t["typ"]
+                nag.append(("h2", tytul, k, op["strona_typ"] and n > 0)); spis.append((1, tytul, k))
+                ost_o = object()
+            if o is not None and o is not ost_o:
+                k = f"ot_{t['typ']}_{oi}"
+                nag.append(("h3", o["nazwa"], k, op["strona_pom"] and n > 0 and not nag)); spis.append((2, o["nazwa"], k))
+        else:
+            if o is not None and o is not ost_o:
+                k = f"o_{oi}"
+                nag.append(("h2", o["nazwa"], k, op["strona_pom"] and n > 0)); spis.append((1, o["nazwa"], k))
+                k = f"o_{oi}_{n}"
+                nag.append(("h3", tytul, k, False)); spis.append((2, tytul, k))
+            else:
+                k = f"x_{n}"
+                nag.append(("h3", tytul, k, op["strona_typ"] and n > 0)); spis.append((2 if o is not None else 1, tytul, k))
+        ost_o, ost_typ = o, t["typ"]
+        plan.append((o, t, nag))
     # --- spis treści + nagłówek
     h.append('<p style="page-break-before:always"></p>')
     h.append(f'<p style="text-align:right">Data dokumentu: {e(p["data_prot"])}</p>')
     h.append(f'<h1 style="font-size:15pt">Protokół nr {e(p["numer"])}</h1><p style="text-align:center">{e(p["rodzaj"])}</p>')
-    poz = [("1. Nagłówek", "nag"), ("2. Uwagi oraz wnioski", "uw"), ("3. Wyniki pomiarów", "wyn")]
-    poz += [("\u00a0\u00a0\u00a0\u00a0– " + TYPY[t]["tytul"], "t_" + t) for t in typy_uzyte]
-    poz += [(f"{4 + i}. {d['tytul']}", f"d_{i}") for i, d in enumerate(dok)]
+    wc = "\u00a0" * 5
+    poz = [("1. Nagłówek", "nag", 0), ("2. Uwagi oraz wnioski", "uw", 0), ("3. Wyniki pomiarów", "wyn", 0)]
+    poz += [(wc * lv + ("– " if lv == 2 or op["kolejnosc"] == "rodzaje" and lv == 1 else "") + tx, k, lv) for lv, tx, k in spis]
+    poz += [(f"{4 + i}. {d['tytul']}", f"d_{i}", 0) for i, d in enumerate(dok)]
     h.append("<h2>Spis treści</h2><table width='100%' cellpadding='1'>" +
-             "".join(f"<tr><td>{e(t)}</td><td width='40' align='right'>{nr(k)}</td></tr>" for t, k in poz) + "</table>")
+             "".join(("<tr><td style='font-weight:bold'>" if lv == 1 and op["kolejnosc"] != "rodzaje" else "<tr><td>") + e(t) +
+                     f"</td><td width='40' align='right'>{nr(k)}</td></tr>" for t, k, lv in poz) + "</table>")
     h.append(f"<h2>{A('nag')}1. Nagłówek</h2>")
     h.append('<table cellpadding="2">'
              f'<tr><td width="170"><b>Zleceniodawca:</b></td><td>{e(p["zlec_nazwa"])}, {e(p["zlec_adres"])}</td></tr>'
@@ -2236,42 +2270,14 @@ def html_protokolu(db, pid, strony=None):
         h.append(f"<p>{pieczatki}</p>")
     # --- wyniki
     h.append(f'<h2 style="page-break-before:always">{A("wyn")}3. Wyniki pomiarów</h2>')
-    byl_typ = set()
-    op = opcje_druku(p)
-    tabele = [(o, t) for o, t in tabele if t["wiersze"]]
-    if op["kolejnosc"] == "rodzaje":
-        kol_typ = {t: i for i, t in enumerate(KOLEJNOSC_TYPOW)}
-        tabele = sorted(tabele, key=lambda x: kol_typ.get(x[1]["typ"], 99))  # sortowanie stabilne – pomieszczenia zostają po kolei
-    ost_obiekt, ost_typ, pierwsza = object(), None, True
-    for o, t in tabele:
+    for o, t, nag in plan:
         d = TYPY[t["typ"]]
-        nowa = False
-        kotwica = "" if t["typ"] in byl_typ else A("t_" + t["typ"])
-        byl_typ.add(t["typ"])
-        if op["kolejnosc"] == "rodzaje":
-            if t["typ"] != ost_typ:
-                nowa = op["strona_typ"] and not pierwsza
-                h.append(f'<h2 style="font-size:11.5pt{"; page-break-before:always" if nowa else ""}">{kotwica}{e(d["tytul"])}</h2>')
-                kotwica = ""
-                ost_obiekt = object()
-            if o is not ost_obiekt and o is not None:
-                nowa2 = op["strona_pom"] and not pierwsza and t["typ"] == ost_typ
-                h.append(("<h3 style='page-break-before:always'>" if nowa2 else "<h3>") + e(o["nazwa"]) + "</h3>")
-            ost_obiekt, ost_typ = o, t["typ"]
-            par = ", ".join(f"{etyk}: {e(t['params'].get(k, dom))}" for k, etyk, op_, dom in d["params"])
-            if par:
-                h.append(f'<p style="font-size:8pt">{par}</p>')
-        else:
-            if o is not ost_obiekt and o is not None:
-                nowa = op["strona_pom"] and not pierwsza
-                h.append(f'<h2 style="font-size:11.5pt{"; page-break-before:always" if nowa else ""}">{e(o["nazwa"])}</h2>')
-            elif op["strona_typ"] and not pierwsza:
-                nowa = True
-            styl = ' style="page-break-before:always"' if (op["strona_typ"] and not pierwsza and o is ost_obiekt) else ""
-            ost_obiekt = o
-            par = ", ".join(f"{etyk}: {e(t['params'].get(k, dom))}" for k, etyk, op_, dom in d["params"])
-            h.append(f'<h3{styl}>{kotwica}{e(d["tytul"])}</h3>' + (f'<p style="font-size:8pt">{par}</p>' if par else ""))
-        pierwsza = False
+        for poz_, tekst, klucz, nowa in nag:
+            styl = ' style="page-break-before:always"' if nowa else (' style="font-size:11.5pt"' if poz_ == "h2" else "")
+            h.append(f"<{poz_}{styl}>{A(klucz)}{e(tekst)}</{poz_}>")
+        par = ", ".join(f"{etyk}: {e(t['params'].get(k, dom))}" for k, etyk, op_, dom in d["params"])
+        if par:
+            h.append(f'<p style="font-size:8pt">{par}</p>')
         kol = [k for k in d["kol"] if k[0] != "uw"]
         h.append('<table class="t" width="100%" cellspacing="0"><tr><th>Lp</th>' + "".join(("<th width='22%'>" if k[0] == "nazwa" else "<th>") + e(k[1]) + "</th>" for k in kol) + "</tr>")
         lp = 0
@@ -2321,30 +2327,41 @@ def opcje_druku(p):
     return op
 
 
+UKLADY_DRUKU = [
+    ("Pomieszczenia jedno pod drugim (ciągiem, bez dzielenia stron)", "pomieszczenia", False, False),
+    ("Każde pomieszczenie od nowej strony – jego pomiary razem (np. SWZ i RI na jednej stronie)", "pomieszczenia", True, False),
+    ("Każde pomieszczenie od nowej strony – każdy pomiar na osobnej stronie (SWZ – strona, RI – następna)", "pomieszczenia", True, True),
+    ("Wg rodzaju pomiaru: najpierw SWZ wszystkich pomieszczeń, potem RI itd. (ciągiem)", "rodzaje", False, False),
+    ("Wg rodzaju pomiaru: każdy rodzaj od nowej strony", "rodzaje", False, True),
+    ("Wg rodzaju pomiaru: każdy rodzaj i każde pomieszczenie od nowej strony", "rodzaje", True, True),
+]
+
+
 class DialogOpcjiDruku(QDialog):
     def __init__(self, rodzic, op):
         super().__init__(rodzic)
         from PySide6.QtWidgets import QRadioButton
         self.setWindowTitle("Opcje wydruku wyników")
         lay = QVBoxLayout(self)
-        g = QGroupBox("Kolejność wyników na wydruku"); gl = QVBoxLayout(g)
-        self.r1 = QRadioButton("Wg pomieszczeń – dla każdego pomieszczenia wszystkie jego pomiary po kolei")
-        self.r2 = QRadioButton("Wg rodzaju pomiaru – najpierw wszystkie SWZ (pomieszczenie po pomieszczeniu), potem RI-TNS itd.")
-        (self.r2 if op["kolejnosc"] == "rodzaje" else self.r1).setChecked(True)
-        gl.addWidget(self.r1); gl.addWidget(self.r2); lay.addWidget(g)
-        g = QGroupBox("Nowa strona"); gl = QVBoxLayout(g)
-        self.c1 = QCheckBox("Każde pomieszczenie od nowej strony"); self.c1.setChecked(op["strona_pom"])
-        self.c2 = QCheckBox("Każdy rodzaj pomiaru od nowej strony (np. SWZ – strona, RI-TNS – następna strona)"); self.c2.setChecked(op["strona_typ"])
-        gl.addWidget(self.c1); gl.addWidget(self.c2); lay.addWidget(g)
+        g = QGroupBox("Układ wyników na wydruku – wybierz jeden"); gl = QVBoxLayout(g)
+        self.rb = []
+        akt = (op["kolejnosc"], op["strona_pom"], op["strona_typ"])
+        for opis, k, sp, st in UKLADY_DRUKU:
+            r = QRadioButton(opis); r.setChecked((k, sp, st) == akt); gl.addWidget(r); self.rb.append(r)
+        if not any(r.isChecked() for r in self.rb):
+            self.rb[0].setChecked(True)
+        lay.addWidget(g)
         self.c3 = QCheckBox("Drukuj pieczątki pomiarowców (strona tytułowa i „Uwagi oraz wnioski”)"); self.c3.setChecked(op["pieczatki"])
         lay.addWidget(self.c3)
         self.dom = QCheckBox("Zapamiętaj jako domyślne dla nowych protokołów"); lay.addWidget(self.dom)
+        lay.addWidget(QLabel("Spis treści pokazuje pomieszczenia i pomiary z numerami stron według wybranego układu."))
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel); bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
         lay.addWidget(bb)
 
     def wynik(self):
-        return {"kolejnosc": "rodzaje" if self.r2.isChecked() else "pomieszczenia",
-                "strona_pom": self.c1.isChecked(), "strona_typ": self.c2.isChecked(), "pieczatki": self.c3.isChecked()}
+        i = next(i for i, r in enumerate(self.rb) if r.isChecked())
+        _, k, sp, st = UKLADY_DRUKU[i]
+        return {"kolejnosc": k, "strona_pom": sp, "strona_typ": st, "pieczatki": self.c3.isChecked()}
 
 
 # Układ strony A4: marginesy 15 mm, na dole 8 mm na numer strony. Dokument układany w jednostkach 96 dpi.
