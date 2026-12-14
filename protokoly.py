@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.28"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.29"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -1566,12 +1566,22 @@ class OknoZabezpieczen(QDialog):
         self.odswiez()
 
     def odswiez(self):
+        ust = wczytaj_ustawienia()
+        ost_n = ust.get("ost_zab_N", {}).get("nazwa")
+        ost_r = ust.get("ost_zab_R")
         for rodz, t in self.tabele.items():
             rows = self.db.q("SELECT * FROM zabezpieczenia WHERE rodzaj=? ORDER BY nazwa COLLATE NOCASE", (rodz,))
             t.setRowCount(len(rows))
+            cel = ost_n if rodz == "N" else ost_r
+            wyb_wiersz = 0
             for i, r in enumerate(rows):
+                if cel and r["nazwa"] == cel:
+                    wyb_wiersz = i
                 for j, k in enumerate(["nazwa", "producent"]):
                     it = QTableWidgetItem(r[k] or ""); it.setData(Qt.UserRole, r["id"]); t.setItem(i, j, it)
+            if rows:
+                t.selectRow(wyb_wiersz)
+                t.scrollToItem(t.item(wyb_wiersz, 0), QAbstractItemView.PositionAtCenter)
 
     def akt(self, rodz):
         t = self.tabele[rodz]; r = t.currentRow()
@@ -1585,10 +1595,13 @@ class OknoZabezpieczen(QDialog):
         ins = sorted({x["i_n"] for x in self.db.q("SELECT i_n FROM zab_ia WHERE zab_id=?", (z,))})
         tas = sorted({x["ta"] for x in self.db.q("SELECT ta FROM zab_ia WHERE zab_id=?", (z,))})
         self.lin.addItems([fmt(i) for i in ins]); self.lta.addItems([fmt(t) for t in tas])
-        if 16.0 in ins:
-            self.lin.setCurrentRow(ins.index(16.0))
-        if 0.4 in tas:
-            self.lta.setCurrentRow(tas.index(0.4))
+        ost = wczytaj_ustawienia().get("ost_zab_N", {})
+        dom_in = ost.get("In") if ost.get("In") in ins else (16.0 if 16.0 in ins else None)
+        dom_ta = ost.get("ta") if ost.get("ta") in tas else (0.4 if 0.4 in tas else None)
+        if dom_in is not None:
+            self.lin.setCurrentRow(ins.index(dom_in))
+        if dom_ta is not None:
+            self.lta.setCurrentRow(tas.index(dom_ta))
 
     def wybrane_in_ta(self):
         i = self.lin.currentItem(); t = self.lta.currentItem()
@@ -1613,11 +1626,17 @@ class OknoZabezpieczen(QDialog):
                 self.wynik = (self.db.q1("SELECT nazwa FROM zabezpieczenia WHERE id=?", (z,))["nazwa"], i_n, ta, r["ia"] if r else None)
             else:
                 return
+            u = wczytaj_ustawienia()
+            u["ost_zab_N"] = {"nazwa": self.wynik[0], "In": self.wynik[1], "ta": self.wynik[2], "Ia": self.wynik[3]}
+            zapisz_ustawienia(u)
         elif self.wybor == "R":
             z = self.akt("R")
             if not z:
                 return
             self.wynik = self.db.q1("SELECT nazwa FROM zabezpieczenia WHERE id=?", (z,))["nazwa"]
+            u = wczytaj_ustawienia()
+            u["ost_zab_R"] = self.wynik
+            zapisz_ustawienia(u)
         super().accept()
 
     def dodaj(self, rodz):
@@ -2155,6 +2174,7 @@ class PanelTabeli(QWidget):
         self.t.setSelectionBehavior(QAbstractItemView.SelectItems)
         self.t.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed | QAbstractItemView.AnyKeyPressed)
         self.t.cellChanged.connect(self.zmiana_komorki)
+        self.t.cellClicked.connect(self.klik_komorki)
         self.t.cellDoubleClicked.connect(self.dwuklik)
         from PySide6.QtGui import QShortcut
         sc_f2 = QShortcut(QKeySequence("F2"), self.t)
@@ -2232,9 +2252,9 @@ class PanelTabeli(QWidget):
         for i, r in enumerate(self.w["wiersze"]):
             if r["rodzaj"] == "G":
                 w_grupie = True
-                # cały wiersz grupy scalony w jedną szarą komórkę – nie wchodzi w edycję po kliknięciu
+                # cały wiersz grupy scalony w jedną szarą komórkę – 1 klik wchodzi w edycję, dwuklik otwiera listę grup
                 g = QTableWidgetItem("   " + r["dane"].get("nazwa", ""))
-                g.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+                g.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsEditable)
                 g.setBackground(QColor("#E7E6E6"))
                 f = g.font(); f.setItalic(True); f.setBold(True); g.setFont(f)
                 self.t.setItem(i, 0, g)
@@ -2287,6 +2307,28 @@ class PanelTabeli(QWidget):
                 r["dane"]["Ia"] = ia
         oblicz(self.w["typ"], self.w["params"], r["dane"])
         self.wypelnij(); self.ed.zmieniono()
+
+    def klik_komorki(self, i, j):
+        if self.blok or self.w is None or i < 0 or i >= len(self.w["wiersze"]):
+            return
+        if QApplication.keyboardModifiers() & (Qt.ControlModifier | Qt.ShiftModifier):
+            return
+        r = self.w["wiersze"][i]
+        if r["rodzaj"] == "G" and j == 0:
+            it = self.t.item(i, 0)
+            if it:
+                self.blok = True
+                it.setText(r["dane"].get("nazwa", ""))
+                self.blok = False
+                self.t.editItem(it)
+            return
+        if r["rodzaj"] == "P" and j == 1:
+            it = self.t.item(i, 1)
+            if it:
+                self.blok = True
+                it.setText(r["dane"].get("nazwa", ""))
+                self.blok = False
+                self.t.editItem(it)
 
     def edytuj_grupe_klawiszem(self):
         i = self.wiersz_akt()
@@ -2483,6 +2525,14 @@ class PanelTabeli(QWidget):
                 for k in ("typ", "In", "Ia", "ta", "rodz", "Rd", "Rw", "ciag"):
                     if k in prev[-1]["dane"]:
                         d[k] = prev[-1]["dane"][k]
+            elif self.w["typ"] == "SWZ":
+                ost = wczytaj_ustawienia().get("ost_zab_N")
+                if ost:
+                    d.update({"typ": ost["nazwa"], "In": ost["In"], "ta": ost["ta"], "Ia": ost["Ia"]})
+            elif self.w["typ"] == "RCD":
+                ost_r = wczytaj_ustawienia().get("ost_zab_R")
+                if ost_r:
+                    d["typ"] = ost_r
         poz = i + 1 if i >= 0 else len(self.w["wiersze"])
         self.w["wiersze"].insert(poz, {"rodzaj": rodzaj, "dane": d})
         self.wypelnij(); self.t.setCurrentCell(poz, 1); self.ed.zmieniono()
@@ -2893,18 +2943,62 @@ def _klucz_naturalny(t):
 
 
 class DrzewoProtokolu(QTreeWidget):
-    """Drzewo z przenoszeniem elementów myszką (przeciągnij i upuść) i menu PPM."""
+    """Drzewo z przenoszeniem elementów myszką (przeciągnij i upuść), edycją 1 klikiem i menu PPM."""
     def __init__(self, ed):
         super().__init__()
         self.ed = ed
         self.setHeaderHidden(True)
-        self.setMinimumWidth(180)
+        self.setMinimumWidth(24)
         self.setDragDropMode(QAbstractItemView.InternalMove)
         self.setDefaultDropAction(Qt.MoveAction)
         self.setDropIndicatorShown(True)
         self.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.setToolTip("Kilka elementów naraz: Ctrl+klik (pojedynczo) albo Shift+klik (zakres).\n"
-                        "Przeciągnij zaznaczone myszką, kliknij PPM albo użyj Ctrl+↑ ↓ → ←.")
+                        "Kliknij nazwę pomieszczenia ponownie, aby ją edytować, przeciągnij myszką lub użyj PPM.")
+        self._ostatni_it = None
+        self._timer_edycji = QTimer(self)
+        self._timer_edycji.setSingleShot(True)
+        self._timer_edycji.timeout.connect(self._uruchom_edycje_inline)
+        self.itemClicked.connect(self._klik_w_wezel)
+        self.itemDoubleClicked.connect(lambda *_: self._timer_edycji.stop())
+        self.itemChanged.connect(self._zatwierdz_nazwe_inline)
+
+    def _klik_w_wezel(self, it, col):
+        k = it.data(0, Qt.UserRole)
+        if k and k[0] == "W" and self.ed.mapa.get(k[1], {}).get("typ") == "OBIEKT":
+            if self._ostatni_it is it:
+                self._timer_edycji.start(320)
+            else:
+                self._timer_edycji.stop()
+        else:
+            self._timer_edycji.stop()
+        self._ostatni_it = it
+
+    def _uruchom_edycje_inline(self):
+        it = self.currentItem()
+        if not it:
+            return
+        k = it.data(0, Qt.UserRole)
+        if k and k[0] == "W":
+            w = self.ed.mapa.get(k[1])
+            if w and w["typ"] == "OBIEKT":
+                self.blockSignals(True)
+                it.setText(0, w["nazwa"])
+                self.blockSignals(False)
+                self.editItem(it, 0)
+
+    def _zatwierdz_nazwe_inline(self, it, col):
+        k = it.data(0, Qt.UserRole)
+        if k and k[0] == "W":
+            w = self.ed.mapa.get(k[1])
+            nowa = it.text(0).strip()
+            if w and w["typ"] == "OBIEKT" and nowa and nowa != w["nazwa"]:
+                w["nazwa"] = nowa
+                self.ed.zmieniono()
+                if self.ed.stos.currentWidget() is self.ed.p_pom and self.ed.p_pom.w is w:
+                    self.ed.p_pom.laduj(w)
+            self.ed.odswiez_etykiety()
 
     def dropEvent(self, ev):
         cel = self.itemAt(ev.position().toPoint()) if hasattr(ev, "position") else self.itemAt(ev.pos())
@@ -2997,40 +3091,53 @@ class EdycjaProtokolu(QWidget):
 
         self.sp = QSplitter(Qt.Horizontal)
         self.sp.setChildrenCollapsible(False)
-        self.sp.setHandleWidth(6)
+        self.sp.setHandleWidth(8)
+        self.sp.setStyleSheet("""
+            QSplitter::handle:horizontal {
+                background: #E2E5EA;
+                border-left: 1px solid #C8CDD5;
+                border-right: 1px solid #C8CDD5;
+            }
+            QSplitter::handle:horizontal:hover {
+                background: #CFD6E2;
+            }
+        """)
 
-        # Lewy panel: mały pasek akcji drzewa + samo drzewo struktury
+        # Lewy panel: kompaktowy pasek narzędzi (nie blokuje zwężania w lewo jak w PROTON+) + drzewo
         lewy_panel = QWidget()
+        lewy_panel.setMinimumWidth(24)
         lewy_lay = QVBoxLayout(lewy_panel)
         lewy_lay.setContentsMargins(0, 0, 0, 0)
-        lewy_lay.setSpacing(3)
+        lewy_lay.setSpacing(2)
 
-        tb_drzewo = QHBoxLayout()
-        tb_drzewo.setSpacing(2)
-        self.b_zmien_nazwe = btn("Nazwa", self.zmien_nazwe)
-        self.b_zmien_nazwe.setToolTip("Zmień nazwę pomieszczenia (F2)")
-        self.b_duplikuj = btn("Duplikuj", self.duplikuj_wezel)
-        self.b_duplikuj.setToolTip("Duplikuj zaznaczony element drzewa (Ctrl+D)")
-        self.b_przenies = btn("Przenieś…", self.przenies_do)
-        self.b_przenies.setToolTip("Przenieś zaznaczone tabele do innego pomieszczenia")
-        self.b_gora = btn("↑", lambda: self.przesun(-1))
-        self.b_gora.setFixedWidth(26)
-        self.b_gora.setToolTip("Przesuń element w górę (Ctrl+↑)")
-        self.b_dol = btn("↓", lambda: self.przesun(1))
-        self.b_dol.setFixedWidth(26)
-        self.b_dol.setToolTip("Przesuń element w dół (Ctrl+↓)")
-        self.b_usun = btn("Usuń", self.usun_wezel)
-        self.b_usun.setToolTip("Usuń zaznaczony element drzewa (Delete)")
-        self.b_sortuj = QPushButton("Sortuj ▾")
+        tb_drzewo = QToolBar()
+        tb_drzewo.setIconSize(QSize(16, 16))
+        tb_drzewo.setStyleSheet("QToolBar { border: 0px; spacing: 1px; padding: 0px; } QToolButton { padding: 2px 4px; }")
+        tb_drzewo.setMinimumWidth(0)
+        tb_drzewo.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Fixed)
+
+        self.a_nazwa = tb_drzewo.addAction("Nazwa", self.zmien_nazwe)
+        self.a_nazwa.setToolTip("Zmień nazwę pomieszczenia (F2 lub kliknij ponownie)")
+        self.a_duplikuj = tb_drzewo.addAction("Duplikuj", self.duplikuj_wezel)
+        self.a_duplikuj.setToolTip("Duplikuj zaznaczony element drzewa (Ctrl+D)")
+        self.a_przenies = tb_drzewo.addAction("Przenieś…", self.przenies_do)
+        self.a_przenies.setToolTip("Przenieś zaznaczone tabele do innego pomieszczenia")
+        self.a_gora = tb_drzewo.addAction("↑", lambda: self.przesun(-1))
+        self.a_gora.setToolTip("Przesuń element w górę (Ctrl+↑)")
+        self.a_dol = tb_drzewo.addAction("↓", lambda: self.przesun(1))
+        self.a_dol.setToolTip("Przesuń element w dół (Ctrl+↓)")
+        self.a_usun = tb_drzewo.addAction("Usuń", self.usun_wezel)
+        self.a_usun.setToolTip("Usuń zaznaczony element drzewa (Delete)")
+        self.b_sortuj = QToolButton()
+        self.b_sortuj.setText("Sortuj ▾")
+        self.b_sortuj.setPopupMode(QToolButton.InstantPopup)
         ms = QMenu(self)
         ms.addAction("Pomieszczenia wg nazwy (1, 2, … 10)", self.sortuj_pomieszczenia)
         ms.addAction("Pomiary w każdym pomieszczeniu wg rodzaju (SWZ, RI…)", self.sortuj_pomiary)
         self.b_sortuj.setMenu(ms)
+        self.a_sortuj = tb_drzewo.addWidget(self.b_sortuj)
 
-        for b_ctx in (self.b_zmien_nazwe, self.b_duplikuj, self.b_przenies, self.b_gora, self.b_dol, self.b_usun, self.b_sortuj):
-            tb_drzewo.addWidget(b_ctx)
-        tb_drzewo.addStretch()
-        lewy_lay.addLayout(tb_drzewo)
+        lewy_lay.addWidget(tb_drzewo)
 
         self.drzewo = DrzewoProtokolu(self)
         self.drzewo.currentItemChanged.connect(self.wybor_wezla)
@@ -3086,10 +3193,10 @@ class EdycjaProtokolu(QWidget):
         self.sp.setStretchFactor(0, 0)
         self.sp.setStretchFactor(1, 1)
         ust_sp = wczytaj_ustawienia().get("splitter_edytor")
-        if isinstance(ust_sp, list) and len(ust_sp) == 2 and all(isinstance(x, int) and x > 50 for x in ust_sp):
+        if isinstance(ust_sp, list) and len(ust_sp) == 2 and ust_sp[0] >= 20 and ust_sp[1] > 50:
             self.sp.setSizes(ust_sp)
         else:
-            self.sp.setSizes([380, 1050])
+            self.sp.setSizes([360, 1070])
         self.sp.splitterMoved.connect(self._zapisz_szerokosc_drzewa)
         lay.addWidget(self.sp)
         p = db.q1("SELECT * FROM protokoly WHERE id=?", (pid,))
@@ -3135,6 +3242,7 @@ class EdycjaProtokolu(QWidget):
             it.setData(0, Qt.UserRole, ("W", id(w)))
             if w["typ"] == "OBIEKT":
                 f = it.font(0); f.setBold(True); it.setFont(0, f)
+                it.setFlags(it.flags() | Qt.ItemIsEditable)
             self.mapa[id(w)] = w
             rodzic.addChild(it)
             if _idx(zazn, w) >= 0:
@@ -3168,15 +3276,39 @@ class EdycjaProtokolu(QWidget):
 
     def _zapisz_szerokosc_drzewa(self, *_):
         sizes = self.sp.sizes()
-        if len(sizes) == 2 and sizes[0] > 50 and sizes[1] > 50:
+        if len(sizes) == 2 and sizes[0] >= 20 and sizes[1] > 50:
             u = wczytaj_ustawienia()
             u["splitter_edytor"] = sizes
             zapisz_ustawienia(u)
 
+    def _rysuj_kropki_uchwytu(self):
+        h = self.sp.handle(1)
+        if not h or getattr(h, "_ma_kropki", False):
+            return
+        h._ma_kropki = True
+        orig_paint = h.paintEvent
+        def paint_z_kropkami(ev, h=h, orig=orig_paint):
+            orig(ev)
+            p = QPainter(h)
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor("#2B4C7E"))
+            cx = h.width() // 2
+            cy = h.height() // 2
+            for dy in (-6, 0, 6):
+                p.drawEllipse(cx - 1, cy + dy - 1, 3, 3)
+            p.end()
+        h.paintEvent = paint_z_kropkami
+        def dbl_uchwyt(ev, sp=self.sp):
+            s = sp.sizes()
+            sp.setSizes([360, max(300, sum(s) - 360)] if s[0] < 80 else [28, max(300, sum(s) - 28)])
+            self._zapisz_szerokosc_drzewa()
+        h.mouseDoubleClickEvent = dbl_uchwyt
+
     def showEvent(self, ev):
         super().showEvent(ev)
+        self._rysuj_kropki_uchwytu()
         ust_sp = wczytaj_ustawienia().get("splitter_edytor")
-        if isinstance(ust_sp, list) and len(ust_sp) == 2 and all(isinstance(x, int) and x > 50 for x in ust_sp):
+        if isinstance(ust_sp, list) and len(ust_sp) == 2 and ust_sp[0] >= 20 and ust_sp[1] > 50:
             QTimer.singleShot(0, lambda s=ust_sp: self.sp.setSizes(s))
 
     def aktualizuj_pasek_narzedzi(self):
@@ -3187,13 +3319,13 @@ class EdycjaProtokolu(QWidget):
         tylko_tabele = (ma_wybor and all(w["typ"] != "OBIEKT" for w in ws))
         ma_elementy_do_sortowania = len(self.korzen) > 0
 
-        self.b_zmien_nazwe.setVisible(tylko_jeden_obiekt)
-        self.b_duplikuj.setVisible(ma_wybor)
-        self.b_usun.setVisible(ma_wybor)
-        self.b_gora.setVisible(ma_wybor)
-        self.b_dol.setVisible(ma_wybor)
-        self.b_przenies.setVisible(tylko_tabele)
-        self.b_sortuj.setVisible(ma_elementy_do_sortowania)
+        self.a_nazwa.setVisible(tylko_jeden_obiekt)
+        self.a_duplikuj.setVisible(ma_wybor)
+        self.a_usun.setVisible(ma_wybor)
+        self.a_gora.setVisible(ma_wybor)
+        self.a_dol.setVisible(ma_wybor)
+        self.a_przenies.setVisible(tylko_tabele)
+        self.a_sortuj.setVisible(ma_elementy_do_sortowania)
 
     def wybor_wezla(self, it, _prev=None):
         self.odswiez_etykiety()
