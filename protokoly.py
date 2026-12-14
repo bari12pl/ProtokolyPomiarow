@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.31"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.32"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -663,6 +663,42 @@ def _losuj_wokol(baza, procent, miejsca, minimum=None, maksimum=None):
     return _zaokraglij_gen(v, miejsca)
 
 
+def _nastepne_pola_ri_1f(typ, d):
+    """Zwraca zestaw kolumn dla kolejnego kliknięcia 1f (L1 -> L2 -> L3 -> wyczyść)."""
+    if typ in ("RI-TNS", "RI-TT"):
+        cykl = [
+            ["RL1-PE", "RL1-N", "RN-PE"],
+            ["RL2-PE", "RL2-N", "RN-PE"],
+            ["RL3-PE", "RL3-N", "RN-PE"],
+            [],
+        ]
+        if any(num(d.get(k)) is not None for k in ("RL1-L2", "RL2-L3", "RL3-L1")):
+            return cykl[0]
+        if num(d.get("RL1-PE")) is not None or num(d.get("RL1-N")) is not None:
+            return cykl[1]
+        if num(d.get("RL2-PE")) is not None or num(d.get("RL2-N")) is not None:
+            return cykl[2]
+        if num(d.get("RL3-PE")) is not None or num(d.get("RL3-N")) is not None:
+            return cykl[3]
+        return cykl[0]
+    else:  # RI-TNC
+        cykl = [
+            ["RL1-PEN"],
+            ["RL2-PEN"],
+            ["RL3-PEN"],
+            [],
+        ]
+        if any(num(d.get(k)) is not None for k in ("RL1-L2", "RL2-L3", "RL3-L1")):
+            return cykl[0]
+        if num(d.get("RL1-PEN")) is not None:
+            return cykl[1]
+        if num(d.get("RL2-PEN")) is not None:
+            return cykl[2]
+        if num(d.get("RL3-PEN")) is not None:
+            return cykl[3]
+        return cykl[0]
+
+
 def generuj_wynik_wiersza(typ, params, d, nadpisz=False, cfg=None, tryb_ri=None):
     """Uzupełnia realistyczne wyniki pomiarowe (pozytywne) wg ustawień generatora (wzorzec PROTON+)."""
     cfg = cfg or domyslne_ustawienia_gen()
@@ -685,29 +721,35 @@ def generuj_wynik_wiersza(typ, params, d, nadpisz=False, cfg=None, tryb_ri=None)
     elif typ.startswith("RI-"):
         up = num((params or {}).get("Up")) or 500
         rw = 0.5 if up <= 250 else 1.0
+        wszystkie = [k[0] for k in TYPY[typ]["kol"] if k[2] == "n"]
+
         if tryb_ri == "1F":
-            trojfaz = False
+            pola = _nastepne_pola_ri_1f(typ, d)
+            for k in wszystkie:
+                d[k] = ""
+            if not pola:
+                oblicz(typ, params, d)
+                return d
         elif tryb_ri == "3F":
-            trojfaz = True
+            pola = ["RL1-L2", "RL2-L3", "RL3-L1", "RL1-PE", "RL2-PE", "RL3-PE", "RL1-N", "RL2-N", "RL3-N", "RN-PE"] if typ in ("RI-TNS", "RI-TT") else ["RL1-L2", "RL2-L3", "RL3-L1", "RL1-PEN", "RL2-PEN", "RL3-PEN"]
+            for k in wszystkie:
+                if k not in pola:
+                    d[k] = ""
         else:
             trojfaz = _czy_3faz(d.get("nazwa"))
-        if typ in ("RI-TNS", "RI-TT"):
-            pola = ["RL1-L2", "RL2-L3", "RL3-L1", "RL1-PE", "RL2-PE", "RL3-PE", "RL1-N", "RL2-N", "RL3-N", "RN-PE"] if trojfaz else ["RL1-PE", "RL1-N", "RN-PE"]
-        else:  # RI-TNC
-            pola = ["RL1-L2", "RL2-L3", "RL3-L1", "RL1-PEN", "RL2-PEN", "RL3-PEN"] if trojfaz else ["RL1-PEN"]
+            if typ in ("RI-TNS", "RI-TT"):
+                pola = ["RL1-L2", "RL2-L3", "RL3-L1", "RL1-PE", "RL2-PE", "RL3-PE", "RL1-N", "RL2-N", "RL3-N", "RN-PE"] if trojfaz else ["RL1-PE", "RL1-N", "RN-PE"]
+            else:
+                pola = ["RL1-L2", "RL2-L3", "RL3-L1", "RL1-PEN", "RL2-PEN", "RL3-PEN"] if trojfaz else ["RL1-PEN"]
+
         istniejace = [k for k in pola if num(d.get(k)) is not None]
         if not istniejace or nadpisz or tryb_ri in ("1F", "3F"):
-            wszystkie = [k[0] for k in TYPY[typ]["kol"] if k[2] == "n"]
-            if nadpisz or tryb_ri in ("1F", "3F"):
-                for k in wszystkie:
-                    if k not in pola:
-                        d[k] = ""
             baza_dom = float(cfg.get("ri_baza", 1060.0))
             uzyj_pierwszej = bool(cfg.get("ri_pierwsza", False))
             procent = float(cfg.get("ri_procent", 5.0))
             miejsca = int(cfg.get("ri_miejsca", 0))
             pierwsza_wart = None
-            if uzyj_pierwszej:
+            if uzyj_pierwszej and tryb_ri != "1F":
                 for k in pola:
                     v0 = num(d.get(k))
                     if v0 is not None:
@@ -2149,11 +2191,16 @@ class PanelTabeli(QWidget):
             tb.addWidget(b)
 
         # Przyciski generatora zależne od aktywnego typu tabeli
-        self.b_ri_menu = QPushButton("Generuj RI ▾")
-        self.b_ri_menu.setIcon(self.style().standardIcon(QStyle.SP_CommandLink))
+        self.b_ri_1f = btn("Generuj 1f", lambda: self.generuj_ri_tryb("1F"), QStyle.SP_CommandLink)
+        self.b_ri_1f.setToolTip("Generuj 1-fazowe dla zaznaczonego wiersza (kolejne kliknięcia: L1 → L2 → L3 → wyczyść)")
+
+        self.b_ri_3f = btn("Generuj 3f", lambda: self.generuj_ri_tryb("3F"), QStyle.SP_CommandLink)
+        self.b_ri_3f.setToolTip("Generuj 3-fazowe (wszystkie pary przewodów) dla zaznaczonego wiersza")
+
+        self.b_ri_menu = QPushButton("RI opcje ▾")
         m_ri = QMenu(self)
-        m_ri.addAction("Generuj 1-fazowe (RL1-PE, RL1-N, RN-PE)", lambda: self.generuj_ri_tryb("1F"))
-        m_ri.addAction("Generuj 3-fazowe (wszystkie pary przewodów)", lambda: self.generuj_ri_tryb("3F"))
+        m_ri.addAction("Generuj 1-fazowe dla CAŁEJ tabeli (L1)", lambda: self.generuj_ri_tryb("1F", cala_tabela=True))
+        m_ri.addAction("Generuj 3-fazowe dla CAŁEJ tabeli", lambda: self.generuj_ri_tryb("3F", cala_tabela=True))
         m_ri.addSeparator()
         m_ri.addAction("Ustawienia generatora RI…", self.ustawienia_gen_ri)
         self.b_ri_menu.setMenu(m_ri)
@@ -2173,7 +2220,7 @@ class PanelTabeli(QWidget):
         mg.addAction("Przelicz / nadpisz wszystkie wyniki w tej tabeli", lambda: self.generuj_wyniki(False, True))
         self.bg.setMenu(mg)
 
-        for b_spec in (self.b_ri_menu, self.b_swz_wyp, self.b_ogl_tak, self.bg):
+        for b_spec in (self.b_ri_1f, self.b_ri_3f, self.b_ri_menu, self.b_swz_wyp, self.b_ogl_tak, self.bg):
             tb.addWidget(b_spec)
         tb.addStretch()
         lay.addLayout(tb)
@@ -2219,6 +2266,8 @@ class PanelTabeli(QWidget):
         jest_ri = typ.startswith("RI-")
         jest_swz = (typ == "SWZ")
         jest_ogl = (typ == "OGL")
+        self.b_ri_1f.setVisible(jest_ri)
+        self.b_ri_3f.setVisible(jest_ri)
         self.b_ri_menu.setVisible(jest_ri)
         self.b_swz_wyp.setVisible(jest_swz)
         self.b_ogl_tak.setVisible(jest_ogl)
@@ -2681,16 +2730,27 @@ class PanelTabeli(QWidget):
     def ustawienia_gen_ri(self):
         DialogUstawieniaGeneratoraRI(self).exec()
 
-    def generuj_ri_tryb(self, tryb):
+    def generuj_ri_tryb(self, tryb, cala_tabela=False):
         if self.w is None or not self.w["typ"].startswith("RI-"):
             return
-        indeksy = self._docelowe_indeksy_wierszy()
+        wiersze = self.w["wiersze"]
+        akt_r, akt_c = self.t.currentRow(), self.t.currentColumn()
+        if cala_tabela:
+            indeksy = [i for i, r in enumerate(wiersze) if r["rodzaj"] == "P"]
+        else:
+            indeksy = sorted({x.row() for x in self.t.selectedIndexes()
+                              if 0 <= x.row() < len(wiersze) and wiersze[x.row()]["rodzaj"] == "P"})
+            if not indeksy and 0 <= akt_r < len(wiersze) and wiersze[akt_r]["rodzaj"] == "P":
+                indeksy = [akt_r]
         if not indeksy:
-            QMessageBox.information(self, APP, "Brak wierszy pomiarowych w tabeli RI."); return
+            QMessageBox.information(self, APP, "Zaznacz wiersz pomiarowy w tabeli RI."); return
         cfg = domyslne_ustawienia_gen()
         for i in indeksy:
-            generuj_wynik_wiersza(self.w["typ"], self.w["params"], self.w["wiersze"][i]["dane"], nadpisz=True, cfg=cfg, tryb_ri=tryb)
-        self.wypelnij(); self.ed.zmieniono()
+            generuj_wynik_wiersza(self.w["typ"], self.w["params"], wiersze[i]["dane"], nadpisz=True, cfg=cfg, tryb_ri=tryb)
+        self.wypelnij()
+        if 0 <= akt_r < self.t.rowCount():
+            self.t.setCurrentCell(akt_r, max(1, akt_c))
+        self.ed.zmieniono()
 
     def wypelnij_swz_dialog(self):
         if self.w is None or self.w["typ"] != "SWZ":
