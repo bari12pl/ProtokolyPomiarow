@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.29"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.30"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -2172,7 +2172,11 @@ class PanelTabeli(QWidget):
         self.t = TabelaPomiarow(self)
         self.t.verticalHeader().setVisible(False)
         self.t.setSelectionBehavior(QAbstractItemView.SelectItems)
-        self.t.setEditTriggers(QAbstractItemView.DoubleClicked | QAbstractItemView.EditKeyPressed | QAbstractItemView.AnyKeyPressed)
+        self.t.setEditTriggers(QAbstractItemView.EditKeyPressed | QAbstractItemView.AnyKeyPressed)
+        self._klik_cel = None
+        self._timer_klik = QTimer(self)
+        self._timer_klik.setSingleShot(True)
+        self._timer_klik.timeout.connect(self._wykonaj_edycje_po_kliku)
         self.t.cellChanged.connect(self.zmiana_komorki)
         self.t.cellClicked.connect(self.klik_komorki)
         self.t.cellDoubleClicked.connect(self.dwuklik)
@@ -2309,9 +2313,22 @@ class PanelTabeli(QWidget):
         self.wypelnij(); self.ed.zmieniono()
 
     def klik_komorki(self, i, j):
+        self._timer_klik.stop()
         if self.blok or self.w is None or i < 0 or i >= len(self.w["wiersze"]):
             return
         if QApplication.keyboardModifiers() & (Qt.ControlModifier | Qt.ShiftModifier):
+            return
+        r = self.w["wiersze"][i]
+        if (r["rodzaj"] == "G" and j == 0) or (r["rodzaj"] == "P" and j == 1):
+            self._klik_cel = (i, j)
+            self._timer_klik.start(260)
+
+    def _wykonaj_edycje_po_kliku(self):
+        if not self._klik_cel or self.blok or self.w is None:
+            return
+        i, j = self._klik_cel
+        self._klik_cel = None
+        if i < 0 or i >= len(self.w["wiersze"]):
             return
         r = self.w["wiersze"][i]
         if r["rodzaj"] == "G" and j == 0:
@@ -2342,6 +2359,8 @@ class PanelTabeli(QWidget):
                 self.wypelnij(); self.ed.zmieniono()
 
     def dwuklik(self, i, j):
+        self._timer_klik.stop()
+        self._klik_cel = None
         if self.w is None:
             return
         r = self.w["wiersze"][i]
@@ -2378,6 +2397,11 @@ class PanelTabeli(QWidget):
             v, ok = QInputDialog.getItem(self, h, h, opcje, max(0, opcje.index(r["dane"].get(k))) if r["dane"].get(k) in opcje else 0, False)
             if ok:
                 r["dane"][k] = v; oblicz(self.w["typ"], self.w["params"], r["dane"]); self.wypelnij(); self.ed.zmieniono()
+            return
+        if rodz in ("n", "t"):
+            it = self.t.item(i, j)
+            if it and (it.flags() & Qt.ItemIsEditable):
+                self.t.editItem(it)
 
     def wiersz_akt(self):
         return self.t.currentRow()
