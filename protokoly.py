@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.30"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.31"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -1795,6 +1795,15 @@ class TabelaPomiarow(QTableWidget):
         if hint in (QAbstractItemDelegate.SubmitModelCache, QAbstractItemDelegate.EditNextItem) and self.panel.enter_w_dol.isChecked():
             QTimer.singleShot(0, lambda: self.panel.nastepny(r, c))
 
+    def contextMenuEvent(self, ev):
+        it = self.itemAt(ev.pos())
+        if it:
+            r = it.row()
+            zazn_rows = {x.row() for x in self.selectedIndexes()}
+            if r not in zazn_rows:
+                self.setCurrentCell(r, it.column())
+        self.panel.pokaz_menu_kontekstowe(ev.globalPos())
+
 
 class KreatorWierszy(QDialog):
     def __init__(self, panel):
@@ -2173,20 +2182,32 @@ class PanelTabeli(QWidget):
         self.t.verticalHeader().setVisible(False)
         self.t.setSelectionBehavior(QAbstractItemView.SelectItems)
         self.t.setEditTriggers(QAbstractItemView.EditKeyPressed | QAbstractItemView.AnyKeyPressed)
+        self._ostatni_klik = None
         self._klik_cel = None
         self._timer_klik = QTimer(self)
         self._timer_klik.setSingleShot(True)
         self._timer_klik.timeout.connect(self._wykonaj_edycje_po_kliku)
+        self._schowek_wierszy = []
+        self._schowek_wyciety = False
         self.t.cellChanged.connect(self.zmiana_komorki)
         self.t.cellClicked.connect(self.klik_komorki)
         self.t.cellDoubleClicked.connect(self.dwuklik)
         from PySide6.QtGui import QShortcut
-        sc_f2 = QShortcut(QKeySequence("F2"), self.t)
-        sc_f2.setContext(Qt.WidgetShortcut)
-        sc_f2.activated.connect(self.edytuj_grupe_klawiszem)
+        for klaw, funkcja in [
+            ("F2", self.edytuj_nazwe_klawiszem),
+            ("F6", self.kreator),
+            ("F8", self.usun),
+            ("Ctrl+D", self.kopiuj),
+            ("Ctrl+C", self.kopiuj_wiersze),
+            ("Ctrl+X", self.wytnij_wiersze),
+            ("Ctrl+V", self.wklej_wiersze),
+        ]:
+            sc = QShortcut(QKeySequence(klaw), self.t)
+            sc.setContext(Qt.WidgetShortcut)
+            sc.activated.connect(funkcja)
         lay.addWidget(self.t)
-        lay.addWidget(QLabel("Dwuklik na grupę (np. „Łazienka”), „Nazwa obwodu” lub „Typ” otwiera okno wyboru (F2 – wpisanie nazwy grupy). "
-                             "Wynik zacznij po prostu pisać – Enter zapisze go i przejdzie niżej."))
+        lay.addWidget(QLabel("1 klik zaznacza, ponowny klik na zaznaczoną nazwę pozwala ją edytować, szybki dwuklik wchodzi do wyboru. "
+                             "PPM na wierszu otwiera menu (Powiel Ctrl+D, Kreator F6, Usuń F8)."))
         self.par_ed = {}
         self.blok = False
 
@@ -2317,11 +2338,18 @@ class PanelTabeli(QWidget):
         if self.blok or self.w is None or i < 0 or i >= len(self.w["wiersze"]):
             return
         if QApplication.keyboardModifiers() & (Qt.ControlModifier | Qt.ShiftModifier):
+            self._ostatni_klik = (i, j)
             return
         r = self.w["wiersze"][i]
-        if (r["rodzaj"] == "G" and j == 0) or (r["rodzaj"] == "P" and j == 1):
+        jest_nazwa = (r["rodzaj"] == "G" and j == 0) or (r["rodzaj"] == "P" and j == 1)
+        if jest_nazwa and self._ostatni_klik == (i, j):
+            # Ponowne kliknięcie w już zaznaczoną nazwę -> po 280 ms uruchom edycję tekstu
             self._klik_cel = (i, j)
-            self._timer_klik.start(260)
+            self._timer_klik.start(280)
+        else:
+            # Pierwsze kliknięcie: tylko zaznacza komórkę i zapamiętuje pozycję
+            self._klik_cel = None
+        self._ostatni_klik = (i, j)
 
     def _wykonaj_edycje_po_kliku(self):
         if not self._klik_cel or self.blok or self.w is None:
@@ -2347,7 +2375,7 @@ class PanelTabeli(QWidget):
                 self.blok = False
                 self.t.editItem(it)
 
-    def edytuj_grupe_klawiszem(self):
+    def edytuj_nazwe_klawiszem(self):
         i = self.wiersz_akt()
         if self.w is None or i < 0 or i >= len(self.w["wiersze"]):
             return
@@ -2357,10 +2385,204 @@ class PanelTabeli(QWidget):
             if ok and t.strip():
                 r["dane"]["nazwa"] = t.strip()
                 self.wypelnij(); self.ed.zmieniono()
+        elif r["rodzaj"] == "P":
+            it = self.t.item(i, 1)
+            if it:
+                self.blok = True
+                it.setText(r["dane"].get("nazwa", ""))
+                self.blok = False
+                self.t.editItem(it)
+
+    def _zaznaczone_indeksy(self):
+        if self.w is None:
+            return []
+        rows = sorted({x.row() for x in self.t.selectedIndexes() if 0 <= x.row() < len(self.w["wiersze"])})
+        if not rows:
+            i = self.wiersz_akt()
+            if 0 <= i < len(self.w["wiersze"]):
+                rows = [i]
+        return rows
+
+    def kopiuj_wiersze(self):
+        rows = self._zaznaczone_indeksy()
+        if not rows:
+            return
+        self._schowek_wierszy = [copy.deepcopy(self.w["wiersze"][i]) for i in rows]
+        self._schowek_wyciety = False
+
+    def wytnij_wiersze(self):
+        rows = self._zaznaczone_indeksy()
+        if not rows:
+            return
+        self._schowek_wierszy = [copy.deepcopy(self.w["wiersze"][i]) for i in rows]
+        self._schowek_wyciety = True
+        for i in reversed(rows):
+            del self.w["wiersze"][i]
+        self.wypelnij(); self.ed.zmieniono()
+
+    def wklej_wiersze(self):
+        if not self._schowek_wierszy or self.w is None:
+            return
+        i = self.wiersz_akt()
+        poz = i + 1 if i >= 0 else len(self.w["wiersze"])
+        kopie = [copy.deepcopy(x) for x in self._schowek_wierszy]
+        self.w["wiersze"][poz:poz] = kopie
+        if self._schowek_wyciety:
+            self._schowek_wyciety = False
+        self.wypelnij()
+        self.t.setCurrentCell(poz, 1)
+        self.ed.zmieniono()
+
+    def edytuj_uwagi_wiersza(self):
+        rows = self._zaznaczone_indeksy()
+        if not rows:
+            return
+        r = self.w["wiersze"][rows[0]]
+        if r["rodzaj"] != "P":
+            return
+        akt = r["dane"].get("uw", "")
+        txt, ok = QInputDialog.getText(self, "Uwagi do pomiaru", "Treść uwagi:", text=akt)
+        if ok:
+            for idx in rows:
+                if self.w["wiersze"][idx]["rodzaj"] == "P":
+                    self.w["wiersze"][idx]["dane"]["uw"] = txt.strip()
+            self.wypelnij(); self.ed.zmieniono()
+
+    def usun_uwagi_wiersza(self):
+        rows = self._zaznaczone_indeksy()
+        if not rows:
+            return
+        zm = False
+        for idx in rows:
+            if self.w["wiersze"][idx]["rodzaj"] == "P" and self.w["wiersze"][idx]["dane"].get("uw"):
+                self.w["wiersze"][idx]["dane"]["uw"] = ""
+                zm = True
+        if zm:
+            self.wypelnij(); self.ed.zmieniono()
+
+    def przeksztalc_w_pomiarowe(self):
+        rows = self._zaznaczone_indeksy()
+        zm = False
+        for idx in rows:
+            r = self.w["wiersze"][idx]
+            if r["rodzaj"] == "G":
+                r["rodzaj"] = "P"
+                oblicz(self.w["typ"], self.w["params"], r["dane"])
+                zm = True
+        if zm:
+            self.wypelnij(); self.ed.zmieniono()
+
+    def przeksztalc_w_opisowe(self):
+        rows = self._zaznaczone_indeksy()
+        zm = False
+        for idx in rows:
+            r = self.w["wiersze"][idx]
+            if r["rodzaj"] == "P":
+                nazwa = r["dane"].get("nazwa", "")
+                r["rodzaj"] = "G"
+                r["dane"] = {"nazwa": nazwa}
+                zm = True
+        if zm:
+            self.wypelnij(); self.ed.zmieniono()
+
+    def utworz_grupe_z_zaznaczonych(self):
+        rows = self._zaznaczone_indeksy()
+        if not rows:
+            return
+        d = OknoObwodow(self, self.ed.db, "GRUPA")
+        if d.exec() and d.wybrane():
+            nazwa_grupy = d.wybrane()[0]
+        else:
+            t, ok = QInputDialog.getText(self, "Nowa grupa", "Nazwa grupy (np. Łazienka):")
+            if not ok or not t.strip():
+                return
+            nazwa_grupy = t.strip()
+        pierwszy = rows[0]
+        self.w["wiersze"].insert(pierwszy, {"rodzaj": "G", "dane": {"nazwa": nazwa_grupy}})
+        self.wypelnij()
+        self.t.setCurrentCell(pierwszy, 0)
+        self.ed.zmieniono()
+
+    def ustaw_wartosc_specjalna(self, znak):
+        rows = self._zaznaczone_indeksy()
+        if not rows:
+            return
+        kol_idx = self.t.currentColumn()
+        if kol_idx <= 0:
+            return
+        k, _, rodz = TYPY[self.w["typ"]]["kol"][kol_idx - 1]
+        if rodz in ("c", "obw", "zab", "rcd"):
+            return
+        for idx in rows:
+            r = self.w["wiersze"][idx]
+            if r["rodzaj"] == "P":
+                r["dane"][k] = znak
+                oblicz(self.w["typ"], self.w["params"], r["dane"])
+        self.wypelnij(); self.ed.zmieniono()
+
+    def pokaz_menu_kontekstowe(self, pos):
+        if self.w is None:
+            return
+        m = QMenu(self)
+        st = self.style()
+        rows = self._zaznaczone_indeksy()
+        ma_wiersze = len(rows) > 0
+        ma_pomiary = any(self.w["wiersze"][i]["rodzaj"] == "P" for i in rows)
+        ma_grupy = any(self.w["wiersze"][i]["rodzaj"] == "G" for i in rows)
+        ma_uwagi = any(self.w["wiersze"][i]["rodzaj"] == "P" and bool(self.w["wiersze"][i]["dane"].get("uw")) for i in rows)
+
+        m.addAction(st.standardIcon(QStyle.SP_FileIcon), "Dodaj pomiar poniżej", self.dodaj_pomiar)
+        m.addAction(st.standardIcon(QStyle.SP_DirIcon), "Dodaj opis grupy pomiarów poniżej", self.dodaj_grupe)
+        m.addSeparator()
+
+        a_pow = m.addAction("Powiel	Ctrl + D", self.kopiuj)
+        a_pow.setEnabled(ma_wiersze)
+        m.addAction("Kreator	F6", self.kreator)
+
+        a_kop = m.addAction("Kopiuj	Ctrl + C", self.kopiuj_wiersze)
+        a_kop.setEnabled(ma_wiersze)
+        a_wyt = m.addAction("Wytnij	Ctrl + X", self.wytnij_wiersze)
+        a_wyt.setEnabled(ma_wiersze)
+        a_wkl = m.addAction("Wklej	Ctrl + V", self.wklej_wiersze)
+        a_wkl.setEnabled(bool(self._schowek_wierszy))
+        m.addSeparator()
+
+        a_uw = m.addAction(st.standardIcon(QStyle.SP_MessageBoxInformation), "Uwagi", self.edytuj_uwagi_wiersza)
+        a_uw.setEnabled(ma_pomiary)
+        a_uuw = m.addAction("Usuń uwagi", self.usun_uwagi_wiersza)
+        a_uuw.setEnabled(ma_uwagi)
+        m.addSeparator()
+
+        a_na_pom = m.addAction("Przekształć w linie pomiarowe", self.przeksztalc_w_pomiarowe)
+        a_na_pom.setEnabled(ma_grupy)
+        a_na_opis = m.addAction("Przekształć w linie opisowe", self.przeksztalc_w_opisowe)
+        a_na_opis.setEnabled(ma_pomiary)
+        m.addSeparator()
+
+        a_gr = m.addAction("Utwórz grupę z zaznaczonych obwodów", self.utworz_grupe_z_zaznaczonych)
+        a_gr.setEnabled(ma_pomiary)
+
+        m_spec = m.addMenu("Wartości specjalne")
+        m_spec.setEnabled(ma_pomiary)
+        for etyk, znak in [
+            ("Brak pomiaru / nie dotyczy (—)", "—"),
+            ("Powyżej zakresu (> 1000)", "> 1000"),
+            ("Powyżej zakresu (> 2000)", "> 2000"),
+            ("Poniżej zakresu (< 0,01)", "< 0,01"),
+            ("Wyczyść komórkę", ""),
+        ]:
+            m_spec.addAction(etyk, lambda _=0, z=znak: self.ustaw_wartosc_specjalna(z))
+
+        m.addSeparator()
+        a_usun = m.addAction(st.standardIcon(QStyle.SP_TrashIcon), "Usuń	F8", self.usun)
+        a_usun.setEnabled(ma_wiersze)
+
+        m.exec(pos)
 
     def dwuklik(self, i, j):
         self._timer_klik.stop()
         self._klik_cel = None
+        self._ostatni_klik = (i, j)
         if self.w is None:
             return
         r = self.w["wiersze"][i]
