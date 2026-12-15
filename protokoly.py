@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.35"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.36"  # eksport 1.36   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -82,6 +82,7 @@ CREATE TABLE IF NOT EXISTS zab_ia(zab_id INTEGER, i_n REAL, ta REAL, ia REAL);
 CREATE TABLE IF NOT EXISTS mierniki(id INTEGER PRIMARY KEY, typ TEXT, nazwa TEXT, numer TEXT, wazny_do TEXT, aktywny INTEGER DEFAULT 1);
 CREATE TABLE IF NOT EXISTS wykonawcy(id INTEGER PRIMARY KEY, nazwisko TEXT, funkcja TEXT, swiad_e TEXT, swiad_d TEXT, aktywny INTEGER DEFAULT 1);
 CREATE TABLE IF NOT EXISTS obwody(id INTEGER PRIMARY KEY, nazwa TEXT, ulubione INTEGER DEFAULT 0);
+CREATE TABLE IF NOT EXISTS uwagi_obwodow(id INTEGER PRIMARY KEY, tekst TEXT);
 CREATE TABLE IF NOT EXISTS orzeczenia(id INTEGER PRIMARY KEY, tekst TEXT);
 CREATE TABLE IF NOT EXISTS rodzaje(id INTEGER PRIMARY KEY, nazwa TEXT);
 CREATE TABLE IF NOT EXISTS szablony(id INTEGER PRIMARY KEY, tytul TEXT, tresc TEXT);
@@ -190,6 +191,18 @@ class Baza:
         if "opcje_druku" not in self.kolumny("protokoly"):
             c.execute("ALTER TABLE protokoly ADD COLUMN opcje_druku TEXT")
         c.execute("CREATE TABLE IF NOT EXISTS wyk_mierniki(wyk_id INTEGER, miernik_id INTEGER)")
+        c.execute("CREATE TABLE IF NOT EXISTS uwagi_obwodow(id INTEGER PRIMARY KEY, tekst TEXT)")
+        if not self.q1("SELECT 1 FROM uwagi_obwodow LIMIT 1"):
+            for _uw in (
+                "Podłączyć uziemienie w gnieździe",
+                "Brak przewodu ochronnego PE",
+                "Zbyt wysoka impedancja pętli zwarcia – sprawdzić połączenia",
+                "Uszkodzona izolacja przewodu",
+                "Brak ciągłości przewodu ochronnego PE",
+                "Wyłącznik różnicowoprądowy nie wyzwala w wymaganym czasie",
+                "Nieczytelny lub brak opisu obwodów w rozdzielnicy",
+            ):
+                c.execute("INSERT INTO uwagi_obwodow(tekst) VALUES(?)", (_uw,))
         for r in self.q("SELECT id, nazwa FROM obwody WHERE typy IS NULL"):
             c.execute("UPDATE obwody SET typy=? WHERE id=?", (domyslne_typy_obwodu(r["nazwa"]), r["id"]))
         for n, t in OBWODY_START:
@@ -485,7 +498,7 @@ TYPY = {
         params=[("ukl", "Układ sieci", ["TNS", "TNC", "TNCS", "TT", "IT"], "TNCS"), ("U0", "U0 [V]", None, "230"),
                 ("UL", "UL [V]", ["50", "25"], "50"), ("Wk", "Wk", None, "1")],
         kol=[("nazwa", "Nazwa obwodu", "obw"), ("typ", "Typ zabezp.", "zab"), ("In", "In [A]", "n"), ("Ia", "Ia [A]", "n"),
-             ("ta", "ta [s]", "n"), ("Zsz", "Zsz [Ω]", "n"), ("Zs", "Zs [Ω]", "c"), ("ocena", "Ocena", "c"), ("uw", "Uwagi", "t")],
+             ("ta", "ta [s]", "n"), ("Zsz", "Zsz [Ω]", "n"), ("Zs", "Zs [Ω]", "c"), ("ocena", "Ocena", "oc"), ("uw", "Uwagi", "t")],
         legenda="Lp – liczba porządkowa, Typ zabezp. – typ zastosowanego zabezpieczenia, In – prąd znamionowy zabezpieczenia, "
                 "Ia – prąd zapewniający samoczynne wyłączenie w wymaganym czasie, ta – maksymalny czas wyłączenia, "
                 "Zsz – zmierzona impedancja pętli zwarcia, Zs – dopuszczalna impedancja pętli zwarcia (Zs = U0 / (Wk·Ia)), "
@@ -496,7 +509,7 @@ TYPY = {
                 ("Up", "Uprób [V]", ["50", "100", "250", "500", "1000", "2500", "5000"], "500")],
         kol=[("nazwa", "Nazwa obwodu", "obw")] + [(k, k + " [MΩ]", "n") for k in
              ["RL1-L2", "RL2-L3", "RL3-L1", "RL1-PE", "RL2-PE", "RL3-PE", "RL1-N", "RL2-N", "RL3-N", "RN-PE"]] +
-            [("Rw", "Rw [MΩ]", "c"), ("ocena", "Ocena", "c"), ("uw", "Uwagi", "t")],
+            [("Rw", "Rw [MΩ]", "c"), ("ocena", "Ocena", "oc"), ("uw", "Uwagi", "t")],
         legenda="Lp – liczba porządkowa, RL1-L2 … RN-PE – zmierzone rezystancje izolacji między przewodami, "
                 "Rw – minimalna wymagana wartość rezystancji izolacji, Ocena – ocena jest pozytywna, jeżeli wszystkie "
                 "zmierzone wartości rezystancji izolacji są większe lub równe wartości wymaganej."),
@@ -506,7 +519,7 @@ TYPY = {
                 ("Up", "Uprób [V]", ["50", "100", "250", "500", "1000", "2500", "5000"], "500")],
         kol=[("nazwa", "Nazwa obwodu", "obw")] + [(k, k + " [MΩ]", "n") for k in
              ["RL1-L2", "RL2-L3", "RL3-L1", "RL1-PEN", "RL2-PEN", "RL3-PEN"]] +
-            [("Rw", "Rw [MΩ]", "c"), ("ocena", "Ocena", "c"), ("uw", "Uwagi", "t")],
+            [("Rw", "Rw [MΩ]", "c"), ("ocena", "Ocena", "oc"), ("uw", "Uwagi", "t")],
         legenda="Lp – liczba porządkowa, RL1-L2 … RL3-PEN – zmierzone rezystancje izolacji między przewodami, "
                 "Rw – minimalna wymagana wartość rezystancji izolacji, Ocena – ocena jest pozytywna, jeżeli wszystkie "
                 "zmierzone wartości rezystancji izolacji są większe lub równe wartości wymaganej."),
@@ -516,7 +529,7 @@ TYPY = {
                 ("Up", "Uprób [V]", ["50", "100", "250", "500", "1000", "2500", "5000"], "500")],
         kol=[("nazwa", "Nazwa obwodu", "obw")] + [(k, k + " [MΩ]", "n") for k in
              ["RL1-L2", "RL2-L3", "RL3-L1", "RL1-PE", "RL2-PE", "RL3-PE", "RL1-N", "RL2-N", "RL3-N", "RN-PE"]] +
-            [("Rw", "Rw [MΩ]", "c"), ("ocena", "Ocena", "c"), ("uw", "Uwagi", "t")],
+            [("Rw", "Rw [MΩ]", "c"), ("ocena", "Ocena", "oc"), ("uw", "Uwagi", "t")],
         legenda="Lp – liczba porządkowa, RL1-L2 … RN-PE – zmierzone rezystancje izolacji między przewodami, "
                 "Rw – minimalna wymagana wartość rezystancji izolacji, Ocena – ocena jest pozytywna, jeżeli wszystkie "
                 "zmierzone wartości rezystancji izolacji są większe lub równe wartości wymaganej."),
@@ -525,7 +538,7 @@ TYPY = {
         params=[("ukl", "Układ sieci", ["TNS", "TNC", "TNCS", "TT", "IT"], "TNCS"), ("UL", "UL [V]", ["50", "25"], "50")],
         kol=[("nazwa", "Nazwa obwodu", "obw"), ("typ", "Typ wyłącznika", "rcd"), ("rodz", "Rodzaj", "l:AC|A|F|B|AC-S|A-S"),
              ("In", "IΔn [mA]", "n"), ("IA", "IA [mA]", "n"), ("tA", "tA [ms]", "n"), ("tAd", "tA dop. [ms]", "c"),
-             ("ocena", "Ocena", "c"), ("uw", "Uwagi", "t")],
+             ("ocena", "Ocena", "oc"), ("uw", "Uwagi", "t")],
         legenda="Lp – liczba porządkowa, IΔn – znamionowy prąd różnicowy, IA – zmierzony prąd zadziałania, "
                 "tA – zmierzony czas zadziałania, tA dop. – dopuszczalny czas zadziałania (300 ms, typ selektywny S: 500 ms), "
                 "Ocena – ocena jest pozytywna, jeżeli 0,5·IΔn ≤ IA ≤ IΔn oraz tA ≤ tA dop."),
@@ -534,7 +547,7 @@ TYPY = {
         params=[("kr", "kr", ["1,0", "1,1", "1,2", "1,3", "1,4", "1,6", "1,8", "2,0"], "1,0"),
                 ("pog", "Pogoda", ["Słonecznie", "Pochmurno", "Po opadach", "Mróz"], "Słonecznie")],
         kol=[("nazwa", "Nazwa obwodu", "obw"), ("Ruz", "Ruz [Ω]", "n"), ("kr", "kr [-]", "c"), ("Ru", "Ru [Ω]", "c"),
-             ("ciag", "Ciągłość [Tak/Nie]", "l:Tak|Nie"), ("Rw", "Rw [Ω]", "n"), ("ocena", "Ocena", "c"), ("uw", "Uwagi", "t")],
+             ("ciag", "Ciągłość [Tak/Nie]", "l:Tak|Nie"), ("Rw", "Rw [Ω]", "n"), ("ocena", "Ocena", "oc"), ("uw", "Uwagi", "t")],
         legenda="Lp – liczba porządkowa, Ruz – zmierzona rezystancja uziemienia, kr – współczynnik sezonowych zmian "
                 "rezystywności gruntu, Ru – rezystancja uziemienia przeliczona z uwzględnieniem współczynnika kr, "
                 "Ciągłość – ciągłość przewodów, Rw – wymagana rezystancja uziemienia, Ocena – ocena jest pozytywna, jeżeli "
@@ -544,20 +557,20 @@ TYPY = {
         params=[("kr", "kr", ["1,0", "1,1", "1,2", "1,3", "1,4", "1,6", "1,8", "2,0"], "1,0"),
                 ("pog", "Pogoda", ["Słonecznie", "Pochmurno", "Po opadach", "Mróz"], "Słonecznie")],
         kol=[("nazwa", "Nazwa obwodu", "obw"), ("Ruz", "Ruz [Ω]", "n"), ("kr", "kr [-]", "c"), ("Ru", "Ru [Ω]", "c"),
-             ("Rw", "Rw [Ω]", "n"), ("ocena", "Ocena", "c"), ("uw", "Uwagi", "t")],
+             ("Rw", "Rw [Ω]", "n"), ("ocena", "Ocena", "oc"), ("uw", "Uwagi", "t")],
         legenda="Lp – liczba porządkowa, Ruz – zmierzona rezystancja uziemienia, kr – współczynnik sezonowych zmian, "
                 "Ru = Ruz·kr, Rw – wymagana rezystancja uziemienia, Ocena – ocena jest pozytywna, jeżeli Ru ≤ Rw."),
     "POCHR": dict(
         skrot="POCHR", tytul="Sprawdzenie ciągłości przewodów ochronnych i połączeń wyrównawczych",
         params=[],
         kol=[("nazwa", "Nazwa obwodu / element", "obw"), ("R", "R [Ω]", "n"), ("Rd", "R dop. [Ω]", "n"),
-             ("ocena", "Ocena", "c"), ("uw", "Uwagi", "t")],
+             ("ocena", "Ocena", "oc"), ("uw", "Uwagi", "t")],
         legenda="Lp – liczba porządkowa, R – zmierzona rezystancja, R dop. – wartość dopuszczalna, "
                 "Ocena – ocena jest pozytywna, jeżeli R ≤ R dop."),
     "OGL": dict(
         skrot="OGL", tytul="Oględziny instalacji elektrycznej",
         params=[],
-        kol=[("nazwa", "Co sprawdzono", "obw"), ("wynik", "Wynik", "l:Tak|Nie"), ("ocena", "Ocena", "c"), ("uw", "Uwagi", "t")],
+        kol=[("nazwa", "Co sprawdzono", "obw"), ("wynik", "Wynik", "l:Tak|Nie"), ("ocena", "Ocena", "oc"), ("uw", "Uwagi", "t")],
         legenda="Ocena – „Tak” oznacza wynik pozytywny oględzin."),
 }
 KOLEJNOSC_TYPOW = ["SWZ", "RI-TNS", "RI-TNC", "RI-TT", "RCD", "POCHR", "UZIOM", "ODGR", "OGL"]
@@ -570,6 +583,20 @@ MENU_POMIAROW = [
     (None, ["POCHR"]),
 ]
 
+OPCJE_OCENY = ["Tak", "Nie", "Pozytywna", "Negatywna", "Nie dotyczy", "Brak wymogu", "Uwagi"]
+OCENY_RECZNE = {"Pozytywna", "Negatywna", "Nie dotyczy", "Brak wymogu", "Uwagi"}
+OCENY_NEGATYWNE = {"Nie", "Negatywna", "Uwagi"}
+
+
+def _ustaw_ocene_auto(d, auto_val):
+    akt = (d.get("ocena") or "").strip()
+    if akt in OCENY_RECZNE:
+        return
+    if akt in ("Tak", "Nie") and not auto_val:
+        return
+    d["ocena"] = auto_val
+
+
 def oblicz(typ, params, d):
     """Uzupełnia pola wyliczane w słowniku d (wiersz pomiaru)."""
     p = params or {}
@@ -577,22 +604,22 @@ def oblicz(typ, params, d):
         ia, u0, wk = num(d.get("Ia")), num(p.get("U0")), num(p.get("Wk")) or 1
         d["Zs"] = round(u0 / (ia * wk), 2) if ia and u0 else None
         z = num(d.get("Zsz"))
-        d["ocena"] = "" if z is None or d["Zs"] is None else ("Tak" if z <= d["Zs"] else "Nie")
+        _ustaw_ocene_auto(d, "" if z is None or d["Zs"] is None else ("Tak" if z <= d["Zs"] else "Nie"))
     elif typ.startswith("RI-"):
         up = num(p.get("Up")) or 500
         d["Rw"] = 0.5 if up <= 250 else 1.0
         vals = [num(d.get(k[0])) for k in TYPY[typ]["kol"] if k[2] == "n"]
         vals = [v for v in vals if v is not None]
-        d["ocena"] = "" if not vals else ("Tak" if min(vals) >= d["Rw"] else "Nie")
+        _ustaw_ocene_auto(d, "" if not vals else ("Tak" if min(vals) >= d["Rw"] else "Nie"))
     elif typ == "RCD":
         r = str(d.get("rodz") or "")
         d["tAd"] = 500 if "S" in r.upper() else 300
         i_n, ia, ta = num(d.get("In")), num(d.get("IA")), num(d.get("tA"))
         if i_n is None or (ia is None and ta is None):
-            d["ocena"] = ""
+            _ustaw_ocene_auto(d, "")
         else:
             ok = (ia is None or 0.5 * i_n <= ia <= i_n) and (ta is None or ta <= d["tAd"])
-            d["ocena"] = "Tak" if ok else "Nie"
+            _ustaw_ocene_auto(d, "Tak" if ok else "Nie")
     elif typ in ("ODGR", "UZIOM"):
         kr = num(p.get("kr")) or 1.0
         d["kr"] = kr
@@ -600,15 +627,15 @@ def oblicz(typ, params, d):
         d["Ru"] = round(ruz * kr, 2) if ruz is not None else None
         rw = num(d.get("Rw"))
         if d["Ru"] is None or rw is None:
-            d["ocena"] = ""
+            _ustaw_ocene_auto(d, "")
         else:
             ok = d["Ru"] <= rw and (typ == "UZIOM" or d.get("ciag", "Tak") != "Nie")
-            d["ocena"] = "Tak" if ok else "Nie"
+            _ustaw_ocene_auto(d, "Tak" if ok else "Nie")
     elif typ == "POCHR":
         r, rd = num(d.get("R")), num(d.get("Rd"))
-        d["ocena"] = "" if r is None or rd is None else ("Tak" if r <= rd else "Nie")
+        _ustaw_ocene_auto(d, "" if r is None or rd is None else ("Tak" if r <= rd else "Nie"))
     elif typ == "OGL":
-        d["ocena"] = d.get("wynik") or ""
+        _ustaw_ocene_auto(d, d.get("wynik") or "")
     return d
 
 
@@ -1090,6 +1117,7 @@ KARTOTEKI = {
                   ("Świadectwo E (eksploatacja)", "swiad_e", "s"), ("Świadectwo D (dozór)", "swiad_d", "s")]),
     "obwody": ("Nazwy obwodów", "obwody", [("Nazwa obwodu", "nazwa", "s")]),
     "orzeczenia": ("Orzeczenia", "orzeczenia", [("Orzeczenie", "tekst", "s")]),
+    "uwagi_obwodow": ("Kartoteka uwag do pomiarów", "uwagi_obwodow", [("Treść uwagi", "tekst", "s")]),
     "rodzaje": ("Rodzaje protokołów", "rodzaje", [("Rodzaj", "nazwa", "s")]),
     "szablony": ("Szablony dokumentów (normy)", "szablony", [("Tytuł", "tytul", "s"), ("Dotyczy pomiarów", "typy", [r for r, _ in RODZ_DOK]), ("Treść", "tresc", "txt")]),
 }
@@ -1830,6 +1858,111 @@ class PanelPomieszczenie(QWidget):
             self.ed.odswiez_etykiety(); self.ed.zmieniono()
 
 
+class DelegatOceny(QAbstractItemDelegate):
+    """Rozwijana lista wyboru oceny w kolumnie Ocena (Tak, Nie, Pozytywna, Negatywna, Nie dotyczy, Brak wymogu, Uwagi)."""
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        from PySide6.QtWidgets import QStyledItemDelegate
+        self._base = QStyledItemDelegate(parent)
+
+    def paint(self, painter, option, index):
+        self._base.paint(painter, option, index)
+
+    def sizeHint(self, option, index):
+        return self._base.sizeHint(option, index)
+
+    def createEditor(self, parent, option, index):
+        cb = QComboBox(parent)
+        cb.addItems([""] + OPCJE_OCENY)
+        cb.activated.connect(lambda *_: self.commitData.emit(cb))
+        cb.activated.connect(lambda *_: self.closeEditor.emit(cb, QAbstractItemDelegate.NoHint))
+        return cb
+
+    def setEditorData(self, editor, index):
+        val = index.data(Qt.EditRole) or ""
+        idx = editor.findText(val)
+        editor.setCurrentIndex(idx if idx >= 0 else 0)
+        QTimer.singleShot(0, editor.showPopup)
+
+    def setModelData(self, editor, model, index):
+        model.setData(index, editor.currentText(), Qt.EditRole)
+
+    def updateEditorGeometry(self, editor, option, index):
+        editor.setGeometry(option.rect)
+
+
+class DialogUwagWiersza(QDialog):
+    """Okno edycji uwag do wiersza pomiarowego z kartoteką i zestawieniem uwag."""
+    def __init__(self, parent, db, tekst="", obwod="", wszystkie_uwagi=None):
+        super().__init__(parent)
+        self.db = db
+        self.wszystkie_uwagi = wszystkie_uwagi or []
+        tyt = f"Uwagi do pomiarów – {obwod}" if obwod else "Uwagi do pomiarów"
+        self.setWindowTitle(tyt)
+        self.resize(520, 220)
+        lay = QVBoxLayout(self)
+
+        tb = QHBoxLayout()
+        tb.setSpacing(6)
+        b_kart = btn("Kartoteka uwag", self.otworz_kartoteke, QStyle.SP_FileDialogListView)
+        b_zest = btn("Zestawienie uwag", self.otworz_zestawienie, QStyle.SP_FileDialogContentsView)
+        tb.addWidget(b_kart)
+        tb.addWidget(b_zest)
+        tb.addStretch()
+        lay.addLayout(tb)
+
+        self.ed = QPlainTextEdit()
+        self.ed.setPlainText(tekst or "")
+        self.ed.setPlaceholderText("Wpisz treść uwagi lub wybierz z Kartoteki uwag…")
+        lay.addWidget(self.ed, 1)
+
+        bb = QHBoxLayout()
+        bb.addStretch()
+        b_ok = QPushButton("OK")
+        b_ok.setDefault(True)
+        b_ok.setMinimumWidth(90)
+        b_ok.clicked.connect(self.accept)
+        b_anuluj = QPushButton("Anuluj")
+        b_anuluj.setMinimumWidth(90)
+        b_anuluj.clicked.connect(self.reject)
+        bb.addWidget(b_ok)
+        bb.addWidget(b_anuluj)
+        lay.addLayout(bb)
+
+    def otworz_kartoteke(self):
+        rows = self.db.q("SELECT * FROM uwagi_obwodow ORDER BY id")
+        def dodaj(okno):
+            t, ok = QInputDialog.getText(okno, "Nowa uwaga w kartotece", "Treść uwagi:")
+            if ok and t.strip():
+                self.db.x("INSERT INTO uwagi_obwodow(tekst) VALUES(?)", (t.strip(),))
+            return [(x["tekst"], (x["tekst"],)) for x in self.db.q("SELECT * FROM uwagi_obwodow ORDER BY id")]
+        d = Wybor(self, "Kartoteka uwag", ["Treść uwagi"], [(r["tekst"], (r["tekst"],)) for r in rows], dodaj)
+        if d.exec() and d.wybrane():
+            wyb = d.wybrane()[0]
+            akt = self.ed.toPlainText().strip()
+            self.ed.setPlainText((akt + "; " + wyb) if akt else wyb)
+
+    def otworz_zestawienie(self):
+        d = QDialog(self)
+        d.setWindowTitle("Zestawienie uwag w protokole")
+        d.resize(620, 380)
+        l = QVBoxLayout(d)
+        txt = QPlainTextEdit()
+        txt.setReadOnly(True)
+        if self.wszystkie_uwagi:
+            txt.setPlainText("\n".join(self.wszystkie_uwagi))
+        else:
+            txt.setPlainText("Brak wpisanych uwag w wierszach pomiarowych.")
+        l.addWidget(txt)
+        bb = QDialogButtonBox(QDialogButtonBox.Close)
+        bb.rejected.connect(d.reject)
+        l.addWidget(bb)
+        d.exec()
+
+    def wynik(self):
+        return self.ed.toPlainText().strip()
+
+
 class TabelaPomiarow(QTableWidget):
     """Po wpisaniu wartości Enter przechodzi do tej samej kolumny w następnym pomiarze."""
     def __init__(self, panel):
@@ -2233,7 +2366,10 @@ class PanelTabeli(QWidget):
         mg.addAction("Przelicz / nadpisz wszystkie wyniki w tej tabeli", lambda: self.generuj_wyniki(False, True))
         self.bg.setMenu(mg)
 
-        for b_spec in (self.b_ri_1f, self.b_ri_3f, self.b_ri_menu, self.b_swz_wyp, self.b_ogl_tak, self.bg):
+        self.b_uwagi = btn("Uwagi", self.edytuj_uwagi_wiersza, QStyle.SP_MessageBoxInformation)
+        self.b_uwagi.setToolTip("Dodaj lub edytuj uwagi do zaznaczonego wiersza pomiarowego (Kartoteka uwag / Zestawienie uwag)")
+
+        for b_spec in (self.b_ri_1f, self.b_ri_3f, self.b_ri_menu, self.b_swz_wyp, self.b_ogl_tak, self.b_uwagi, self.bg):
             tb.addWidget(b_spec)
         tb.addStretch()
         lay.addLayout(tb)
@@ -2411,6 +2547,11 @@ class PanelTabeli(QWidget):
         self.t.clear()
         self.t.setColumnCount(len(kol) + 1)
         self.t.setHorizontalHeaderLabels(["Lp"] + [k[1] for k in kol])
+        for j, (k, h, rodz) in enumerate(kol, 1):
+            if rodz == "oc":
+                self.t.setItemDelegateForColumn(j, DelegatOceny(self.t))
+            else:
+                self.t.setItemDelegateForColumn(j, None)
         self.t.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
         self.t.blockSignals(False)
         self._dopasuj_kolumny(z_resize=False)
@@ -2451,7 +2592,7 @@ class PanelTabeli(QWidget):
                 continue
             lp += 1
             oblicz(self.w["typ"], self.w["params"], r["dane"])
-            nie = r["dane"].get("ocena") == "Nie"
+            nie = r["dane"].get("ocena") in OCENY_NEGATYWNE
             it = QTableWidgetItem(str(lp)); it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable); self.t.setItem(i, 0, it)
             for j, (k, h, rodz) in enumerate(kol, 1):
                 v = r["dane"].get(k)
@@ -2483,6 +2624,14 @@ class PanelTabeli(QWidget):
         if rodz == "c":
             return
         tekst = self.t.item(i, j).text().strip()
+        if rodz == "oc":
+            dop = [o for o in OPCJE_OCENY if o.lower() == tekst.lower()]
+            tekst = dop[0] if dop else tekst
+            r["dane"][k] = tekst
+            if tekst == "":
+                oblicz(self.w["typ"], self.w["params"], r["dane"])
+            self.wypelnij(); self.ed.zmieniono()
+            return
         if rodz.startswith("l:"):
             opcje = rodz[2:].split("|")
             dop = [o for o in opcje if o.lower() == tekst.lower()]
@@ -2595,19 +2744,37 @@ class PanelTabeli(QWidget):
         self.t.setCurrentCell(poz, 1)
         self.ed.zmieniono()
 
+    def _zbierz_zestawienie_uwag(self):
+        wynik = []
+        for w, sciezka in self.ed.wszystkie_tabele():
+            typ = w["typ"]
+            lp = 0
+            for r in w["wiersze"]:
+                if r["rodzaj"] != "P":
+                    continue
+                lp += 1
+                uw = (r["dane"].get("uw") or "").strip()
+                if uw:
+                    wynik.append(f'{sciezka}{typ} – poz. {lp} ({r["dane"].get("nazwa", "")}): {uw}')
+        return wynik
+
     def edytuj_uwagi_wiersza(self):
         rows = self._zaznaczone_indeksy()
         if not rows:
+            QMessageBox.information(self, APP, "Zaznacz wiersz pomiarowy w tabeli.")
             return
-        r = self.w["wiersze"][rows[0]]
-        if r["rodzaj"] != "P":
+        pom_rows = [idx for idx in rows if self.w["wiersze"][idx]["rodzaj"] == "P"]
+        if not pom_rows:
+            QMessageBox.information(self, APP, "Zaznacz wiersz pomiarowy (nie nagłówek grupy).")
             return
+        r = self.w["wiersze"][pom_rows[0]]
         akt = r["dane"].get("uw", "")
-        txt, ok = QInputDialog.getText(self, "Uwagi do pomiaru", "Treść uwagi:", text=akt)
-        if ok:
-            for idx in rows:
-                if self.w["wiersze"][idx]["rodzaj"] == "P":
-                    self.w["wiersze"][idx]["dane"]["uw"] = txt.strip()
+        obw = r["dane"].get("nazwa", "")
+        dlg = DialogUwagWiersza(self, self.ed.db, akt, obw, self._zbierz_zestawienie_uwag())
+        if dlg.exec():
+            txt = dlg.wynik()
+            for idx in pom_rows:
+                self.w["wiersze"][idx]["dane"]["uw"] = txt
             self.wypelnij(); self.ed.zmieniono()
 
     def usun_uwagi_wiersza(self):
@@ -2775,6 +2942,11 @@ class PanelTabeli(QWidget):
             d = OknoZabezpieczen(self, db, wybor="R")
             if d.exec() and d.wynik:
                 r["dane"]["typ"] = d.wynik; self.wypelnij(); self.ed.zmieniono()
+            return
+        if rodz == "oc":
+            it = self.t.item(i, j)
+            if it:
+                self.t.editItem(it)
             return
         if rodz.startswith("l:"):
             opcje = rodz[2:].split("|")
@@ -3065,7 +3237,7 @@ class PanelUwagi(QWidget):
             self.orz.setPlainText(d.wybrane()[0])
 
     def generuj(self):
-        linie = []
+        sekcje = []
         for w, sciezka in self.ed.wszystkie_tabele():
             typ = w["typ"]
             n, lp = [], 0
@@ -3074,14 +3246,15 @@ class PanelUwagi(QWidget):
                     continue
                 lp += 1
                 o = oblicz(typ, w["params"], r["dane"]).get("ocena")
-                if o == "Nie" or (r["dane"].get("uw") and o != "Tak"):
-                    n.append(f'- {lp}. {r["dane"].get("nazwa", "")}, ocena: {o or "-"}' + (f' {r["dane"]["uw"]}' if r["dane"].get("uw") else ""))
+                uw_w = (r["dane"].get("uw") or "").strip()
+                if o in OCENY_NEGATYWNE or uw_w:
+                    dop = f" – {uw_w}" if uw_w else ""
+                    n.append(f'- {lp}. {r["dane"].get("nazwa", "")}, ocena: {o or "-"}{dop}')
             if n:
-                linie.append(f'{sciezka}{typ} – {TYPY[typ]["tytul"]}')
-                linie += n
-        if not linie:
-            QMessageBox.information(self, APP, "Brak pomiarów z oceną „Nie”."); return
-        tekst = "\n".join(linie)
+                sekcje.append(f'{sciezka}{typ} – {TYPY[typ]["tytul"]}\n' + "\n".join(n))
+        if not sekcje:
+            QMessageBox.information(self, APP, "Brak pomiarów z oceną negatywną lub uwagami."); return
+        tekst = "\n\n".join(sekcje)
         if self.uw.toPlainText().strip():
             if not pytaj(self, "Dopisać wygenerowane uwagi na końcu istniejących? (Nie = zastąp)"):
                 self.uw.setPlainText(tekst); return
@@ -4170,6 +4343,15 @@ class EdycjaProtokolu(QWidget):
 
         self.p_nag.zapisz(self.pid); self.p_uw.zapisz(self.pid); self.p_dok.zapisz(self.pid)
         zapisz_drzewo(self.db, self.pid, self.korzen)
+        _akt_p = self.db.q1("SELECT utworzyl FROM protokoly WHERE id=?", (self.pid,))
+        if _akt_p and not (_akt_p["utworzyl"] or "").strip():
+            _u_now = (wczytaj_ustawienia().get("uzytkownik") or "").strip()
+            if not _u_now and self.p_uw.wyk:
+                _w_row = self.db.q1("SELECT nazwisko FROM wykonawcy WHERE id=?", (self.p_uw.wyk[0],))
+                if _w_row:
+                    _u_now = _w_row["nazwisko"] or ""
+            if _u_now:
+                self.db.c.execute("UPDATE protokoly SET utworzyl=? WHERE id=?", (_u_now, self.pid))
         self.db.c.execute("UPDATE protokoly SET zmieniono=? WHERE id=?", (datetime.datetime.now().isoformat(timespec="seconds"), self.pid))
         self.db.c.commit()
         self.korzen = wczytaj_drzewo(self.db, self.pid)
@@ -4420,7 +4602,7 @@ def html_protokolu(db, pid, strony=None):
                 s = fmt(v) if isinstance(v, (int, float)) else ("" if v is None else str(v))
                 if rodz not in ("obw", "t"):
                     s = s.replace(".", ",")
-                cl = ' class="nie"' if k == "ocena" and s == "Nie" else ""
+                cl = ' class="nie"' if k == "ocena" and s in OCENY_NEGATYWNE else ""
                 al = "" if k == "nazwa" else ' align="center"'
                 cells.append(f"<td{al}{cl}>{'&nbsp;&nbsp;&nbsp;&nbsp;' if k == 'nazwa' and w_gr else ''}{e(s)}</td>")
             h.append(f'<tr><td align="center">{lp}</td>' + "".join(cells) + "</tr>")
@@ -4855,10 +5037,15 @@ class ListaProtokolow(QWidget):
         _ust_nowy = wczytaj_ustawienia()
         _lata = int(_ust_nowy.get("domyslne_lata_badan", 5))
         _nast_str = q2s(dzis.addYears(_lata)) if _lata > 0 else ""
+        _utw = (_ust_nowy.get("uzytkownik") or "").strip()
+        if not _utw:
+            _dom_w = self.db.q1("SELECT nazwisko FROM wykonawcy WHERE domyslny=1 ORDER BY nazwisko LIMIT 1")
+            if _dom_w:
+                _utw = _dom_w["nazwisko"] or ""
         pid = self.db.x("""INSERT INTO protokoly(numer,nr,rok,data_prot,data_bad,rodzaj,nastepne,utworzyl,status)
                            VALUES(?,?,?,?,?,?,?,?,'Normalny')""",
                         (f"{nr}/{dzis.year()}", nr, dzis.year(), q2s(dzis), q2s(dzis), "z badań okresowych",
-                         _nast_str, _ust_nowy.get("uzytkownik", "")))
+                         _nast_str, _utw))
         dd = self.db.q1("SELECT wartosc FROM meta WHERE klucz='druk_domyslny'")
         if dd:
             self.db.c.execute("UPDATE protokoly SET opcje_druku=? WHERE id=?", (dd["wartosc"], pid))
