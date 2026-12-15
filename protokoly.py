@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.53"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.54"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -6075,7 +6075,12 @@ def normy_z_szablonow(db):
     return wynik
 
 
-def pobierz_strone_pkn(url, timeout=12):
+def url_normy_pkn(nr):
+    import urllib.parse
+    return "https://sklep.pkn.pl/catalogsearch/result/?q=" + urllib.parse.quote(nr)
+
+
+def pobierz_strone_pkn(url, timeout=10):
     """Pobiera stronę katalogu PKN. Zwraca (tekst, None) albo (None, opis błędu).
     Certyfikat sprawdzany jest przez system Windows (pakiet truststore – tak jak w przeglądarce), a gdy go nie ma,
     przez zbiór certyfikatów certifi albo domyślny zbiór Pythona."""
@@ -6104,13 +6109,16 @@ def pobierz_strone_pkn(url, timeout=12):
             return None, f"serwer odpowiedział błędem {ex.code}"
         except Exception as ex:
             ostatni = str(getattr(ex, "reason", "") or ex)
+            if "CERTIFICATE" not in ostatni.upper():
+                break  # przekroczony czas, brak sieci itp. – inny zbiór certyfikatów nic nie da
+    if "timed out" in ostatni.lower():
+        ostatni += " – serwer PKN nie odpowiada programowi (sprawdź w przeglądarce: dwuklik na normę)"
     return None, ostatni or "brak połączenia"
 
 
-def sprawdz_norme(nr, wydanie, timeout=12):
+def sprawdz_norme(nr, wydanie, timeout=10):
     """Szuka normy w katalogu PKN i zwraca (stan, opis). Stan: ok / nowsza / wycofana / brak / blad."""
-    import urllib.parse
-    url = "https://sklep.pkn.pl/catalogsearch/result/?q=" + urllib.parse.quote(nr)
+    url = url_normy_pkn(nr)
     surowe, blad = pobierz_strone_pkn(url, timeout)
     if surowe is None:
         return "blad", f"nie udało się połączyć z katalogiem PKN: {blad}"
@@ -6150,11 +6158,21 @@ class OknoAktualnosciNorm(QDialog):
         self.t.setEditTriggers(QAbstractItemView.NoEditTriggers)
         lay.addWidget(self.t)
         self.pods = QLabel(); lay.addWidget(self.pods)
-        h = QHBoxLayout(); h.addWidget(btn("Sprawdź teraz", self.sprawdz, QStyle.SP_BrowserReload))
+        self.t.doubleClicked.connect(self.otworz)
+        from PySide6.QtWidgets import QProgressBar
+        self.pasek = QProgressBar(); self.pasek.setVisible(False); lay.addWidget(self.pasek)
+        h = QHBoxLayout()
+        self.b_spr = btn("Sprawdź teraz", self.sprawdz, QStyle.SP_BrowserReload); h.addWidget(self.b_spr)
+        h.addWidget(btn("Otwórz w przeglądarce", self.otworz, QStyle.SP_DirLinkIcon))
         self.tylko = QCheckBox("Pokaż tylko do sprawdzenia"); self.tylko.setChecked(True); self.tylko.toggled.connect(self.pokaz); h.addWidget(self.tylko)
         h.addStretch(); bb = QDialogButtonBox(QDialogButtonBox.Close); bb.rejected.connect(self.reject); h.addWidget(bb)
         lay.addLayout(h)
         self.wyniki = wyniki if wyniki is not None else wczytaj_ustawienia().get("normy_wyniki", [])
+        if not self.wyniki:
+            # jeszcze nie sprawdzano – pokaż listę norm z szablonów, żeby można je było otworzyć w przeglądarce
+            self.wyniki = [(nr, wyd, "info", "nie sprawdzano – dwuklik otwiera normę w katalogu PKN")
+                           for nr, wyd in sorted(normy_z_szablonow(db).items())]
+            self.tylko.setChecked(False)
         self.pokaz()
 
     def pokaz(self):
@@ -6174,20 +6192,59 @@ class OknoAktualnosciNorm(QDialog):
         if not normy:
             QMessageBox.information(self, APP, "W szablonach nie ma norm do sprawdzenia.\n"
                                     "Otwórz Szablony i kliknij „Przywróć wbudowane szablony” albo wpisz normy w swoim szablonie."); return
-        pd = QProgressDialog("Sprawdzanie norm w katalogu PKN…", "Przerwij", 0, len(normy), self)
-        pd.setWindowModality(Qt.WindowModal); pd.setMinimumDuration(0)
-        wyniki = []
-        for i, (nr, wyd) in enumerate(sorted(normy.items())):
-            pd.setValue(i); pd.setLabelText(f"Sprawdzanie: {nr}"); QApplication.processEvents()
-            if pd.wasCanceled():
-                break
-            stan, opis = sprawdz_norme(nr, wyd)
-            wyniki.append((nr, wyd, stan, opis))
-            if stan == "blad" and i == 0:
-                break  # brak połączenia – nie męcz dalej
-        pd.setValue(len(normy))
-        zapisz_wyniki_norm(wyniki)
-        self.wyniki = wyniki; self.pokaz()
+        if getattr(self, "_watek", None) and self._watek.is_alive():
+            return
+        lista = sorted(normy.items())
+        self._stop = False
+        self._nowe = []
+        self.b_spr.setText("Przerwij"); self.b_spr.clicked.disconnect(); self.b_spr.clicked.connect(self.przerwij)
+        self.pasek.setRange(0, len(lista)); self.pasek.setValue(0); self.pasek.setVisible(True)
+        self._syg = _SygnalNorm(); self._syg.wynik.connect(self._dodaj_wynik); self._syg.koniec.connect(self._koniec)
+
+        def praca():
+            for i, (nr, wyd) in enumerate(lista):
+                if self._stop:
+                    break
+                stan, opis = sprawdz_norme(nr, wyd)
+                self._syg.wynik.emit(i + 1, [nr, wyd, stan, opis])
+                if stan == "blad" and i == 0:
+                    break  # PKN nie odpowiada – nie czekaj na każdą normę
+            self._syg.koniec.emit()
+        self._watek = threading.Thread(target=praca, daemon=True); self._watek.start()
+
+    def przerwij(self):
+        self._stop = True
+        self.b_spr.setText("Przerywam…"); self.b_spr.setEnabled(False)
+
+    def _dodaj_wynik(self, n, w):
+        self._nowe.append(tuple(w)); self.pasek.setValue(n)
+        self.wyniki = list(self._nowe); self.pokaz()
+
+    def _koniec(self):
+        zapisz_wyniki_norm(self._nowe)
+        self.wyniki = list(self._nowe); self.pokaz()
+        self.pasek.setVisible(False)
+        self.b_spr.setEnabled(True); self.b_spr.setText("Sprawdź teraz")
+        self.b_spr.clicked.disconnect(); self.b_spr.clicked.connect(self.sprawdz)
+        if self._nowe and self._nowe[0][2] == "blad" and len(self._nowe) == 1:
+            QMessageBox.information(self, APP, "Katalog PKN nie odpowiada programowi (" + self._nowe[0][3].split(": ", 1)[-1] + ").\n\n"
+                                    "Możesz sprawdzić normy w przeglądarce: zaznacz normę na liście i kliknij „Otwórz w przeglądarce” "
+                                    "albo kliknij ją dwa razy.")
+
+    def otworz(self, *_):
+        r = self.t.currentRow()
+        nr = self.t.item(r, 0).text() if r >= 0 and self.t.item(r, 0) else None
+        if nr:
+            webbrowser.open(url_normy_pkn(nr))
+
+    def reject(self):
+        self._stop = True
+        super().reject()
+
+
+class _SygnalNorm(QObject):
+    wynik = Signal(int, list)
+    koniec = Signal()
 
 
 def zapisz_wyniki_norm(wyniki):
