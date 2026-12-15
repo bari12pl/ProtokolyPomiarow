@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.49"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.50"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -435,6 +435,12 @@ class Baza:
             c.execute("ALTER TABLE protokoly ADD COLUMN opcje_druku TEXT")
         c.execute("CREATE TABLE IF NOT EXISTS wyk_mierniki(wyk_id INTEGER, miernik_id INTEGER)")
         c.execute("CREATE TABLE IF NOT EXISTS ceny_grup(grupa TEXT PRIMARY KEY, cena REAL)")
+        if not self.q1("SELECT 1 FROM meta WHERE klucz='zest_odgr'"):
+            if not self.q1("SELECT 1 FROM zest_pozycje WHERE tryb='Pomiary ODGR (każdy obwód)'"):
+                c.execute("UPDATE zest_pozycje SET poz=poz+1 WHERE poz>=1")
+                c.execute("INSERT INTO zest_pozycje(nazwa,tryb,ilosc,cena,poz) VALUES(?,?,0,0,1)",
+                          ("Pomiary instalacji odgromowej – złącza kontrolne", "Pomiary ODGR (każdy obwód)"))
+            c.execute("INSERT INTO meta VALUES('zest_odgr','1')")
         c.execute("CREATE TABLE IF NOT EXISTS uwagi_obwodow(id INTEGER PRIMARY KEY, tekst TEXT)")
         if not self.q1("SELECT 1 FROM uwagi_obwodow LIMIT 1"):
             for _uw in (
@@ -5223,6 +5229,7 @@ def zapisz_pdf(rodzic, db, pids, sciezka=None):
 
 # ============================================================ ZESTAWIENIE
 TRYB_GRUPY = "Pomieszczenia wg nazwy (osobne ceny)"
+TYPY_OSOBNO = {"ODGR"}  # liczone osobną pozycją (za złącze), nie jako pomieszczenie
 PREFIKS_GRUPY = "Pomieszczenia o nazwie: "
 
 
@@ -5238,7 +5245,7 @@ def grupy_pomieszczen(db, pids):
     wynik = {}
     for pid in pids:
         for o in wczytaj_drzewo(db, pid):
-            if o["typ"] == "OBIEKT" and any(any(r["rodzaj"] == "P" for r in t["wiersze"]) for t in o["dzieci"]):
+            if o["typ"] == "OBIEKT" and any(t["typ"] not in TYPY_OSOBNO and any(r["rodzaj"] == "P" for r in t["wiersze"]) for t in o["dzieci"]):
                 g = grupa_pomieszczenia(o["nazwa"])
                 wynik[g] = wynik.get(g, 0) + 1
     return wynik
@@ -5261,7 +5268,8 @@ def policz(db, pids, tryb):
         ma_pomiar = lambda t: any(r["rodzaj"] == "P" for r in t["wiersze"])
         if tryb.startswith(PREFIKS_GRUPY):
             g = tryb[len(PREFIKS_GRUPY):]
-            wynik += sum(1 for o in obiekty if grupa_pomieszczenia(o["nazwa"]) == g and any(ma_pomiar(t) for t in o["dzieci"]))
+            wynik += sum(1 for o in obiekty if grupa_pomieszczenia(o["nazwa"]) == g
+                         and any(t["typ"] not in TYPY_OSOBNO and ma_pomiar(t) for t in o["dzieci"]))
         elif tryb == "Protokoły (każdy raz)":
             wynik += 1
         elif tryb in ("Pomieszczenia (każde raz)", "Punkty (każdy raz)", "Pomieszczenia i punkty (każde raz)"):
@@ -5411,8 +5419,10 @@ class OknoZestawienia(QWidget):
         for n, t, il, c, w in self.wiersze():
             h.append(f"<tr><td>{e(n)}</td><td align='center'>{e(il)}</td><td align='right'>{e(c)} zł</td><td align='right'>{e(w)}</td></tr>")
         h.append(f"</table><p align='right'><b>{e(self.suma.text())}</b></p></body></html>")
-        doc = QTextDocument(); doc.setHtml("".join(h))
-        dlg = QPrintPreviewDialog(drukarka(), self); dlg.paintRequested.connect(lambda p: doc.print_(p)); dlg.exec()
+        self._doc_druku = QTextDocument(); self._doc_druku.setHtml("".join(h))
+        self._drukarka = drukarka()  # musi żyć tak długo jak okno podglądu (inaczej program się zamykał)
+        dlg = QPrintPreviewDialog(self._drukarka, self); dlg.setWindowTitle("Podgląd wydruku – zestawienie"); dlg.resize(1000, 800)
+        dlg.paintRequested.connect(lambda p: self._doc_druku.print_(p)); dlg.exec()
 
 # ============================================================ LISTA PROTOKOŁÓW
 class ListaProtokolow(QWidget):
