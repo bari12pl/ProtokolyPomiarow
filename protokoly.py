@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.54"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.55"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -5816,15 +5816,17 @@ class Glowne(QMainWindow):
                 return
         except ValueError:
             pass
+        u = wczytaj_ustawienia()
+        dzis = datetime.date.today().isoformat()
+        if u.get("normy_proba") == dzis:
+            return  # dziś już próbowano i PKN nie odpowiadał – nie pytaj go przy każdym uruchomieniu
+        u["normy_proba"] = dzis; zapisz_ustawienia(u)
         normy = normy_z_szablonow(self.db)
 
         def praca():
-            wyniki = []
-            for i, (nr, wyd) in enumerate(sorted(normy.items())):
-                stan, opis = sprawdz_norme(nr, wyd)
-                wyniki.append((nr, wyd, stan, opis))
-                if stan == "blad" and i == 0:
-                    return  # brak internetu – spróbuj przy następnym uruchomieniu
+            wyniki, blad = sprawdz_liste_norm(sorted(normy.items()))
+            if blad:
+                return  # PKN nie odpowiada – spróbuj innego dnia, poprzednie wyniki zostają
             zapisz_wyniki_norm(wyniki)
             if any(x[2] in ("nowsza", "wycofana") for x in wyniki):
                 self._sygnal_normy.gotowe.emit()
@@ -6142,6 +6144,38 @@ def sprawdz_norme(nr, wydanie, timeout=10):
     return "ok", "aktualna"
 
 
+PRZERWA_PKN = 4  # sekundy między zapytaniami – szybkie zapytania jedno po drugim sklep PKN bierze za robota i blokuje adres
+OPIS_NIESPRAWDZONEJ = "nie sprawdzono – PKN przestał odpowiadać; dwuklik otwiera normę w przeglądarce"
+
+
+def sprawdz_liste_norm(lista, czy_stop=lambda: False, po_normie=None):
+    """Sprawdza normy po kolei, z przerwą między zapytaniami. Przy pierwszym braku odpowiedzi przestaje pytać PKN,
+    a pozostałe normy oznacza jako „nie sprawdzono”. Zwraca (wyniki, czy_był_błąd)."""
+    import time
+    wyniki, blad = [], False
+    for i, (nr, wyd) in enumerate(lista):
+        if czy_stop():
+            break
+        if blad:
+            w = (nr, wyd, "nie", OPIS_NIESPRAWDZONEJ)
+        else:
+            if i:
+                for _ in range(PRZERWA_PKN * 10):
+                    if czy_stop():
+                        break
+                    time.sleep(0.1)
+                if czy_stop():
+                    break
+            stan, opis = sprawdz_norme(nr, wyd)
+            if stan == "blad":
+                blad = True
+            w = (nr, wyd, stan, opis)
+        wyniki.append(w)
+        if po_normie:
+            po_normie(i + 1, list(w))
+    return wyniki, blad
+
+
 class OknoAktualnosciNorm(QDialog):
     """Sprawdza normy z szablonów w katalogu PKN. Niczego nie zmienia – tylko pokazuje, co warto poprawić."""
     def __init__(self, rodzic, db, wyniki=None):
@@ -6176,8 +6210,8 @@ class OknoAktualnosciNorm(QDialog):
         self.pokaz()
 
     def pokaz(self):
-        kolor = {"ok": "#2E7D32", "nowsza": "#C65911", "wycofana": "#C00000", "brak": "#777", "blad": "#777", "info": "#1F4E79"}
-        w = [x for x in self.wyniki if not self.tylko.isChecked() or x[2] in ("nowsza", "wycofana", "brak", "blad", "info")]
+        kolor = {"ok": "#2E7D32", "nowsza": "#C65911", "wycofana": "#C00000", "brak": "#777", "blad": "#777", "info": "#1F4E79", "nie": "#777"}
+        w = [x for x in self.wyniki if not self.tylko.isChecked() or x[2] in ("nowsza", "wycofana", "brak", "blad", "info", "nie")]
         self.t.setRowCount(len(w))
         for i, (nr, wyd, stan, opis) in enumerate(w):
             for j, v in enumerate([nr, wyd or "(bez roku)", opis]):
@@ -6201,14 +6235,10 @@ class OknoAktualnosciNorm(QDialog):
         self.pasek.setRange(0, len(lista)); self.pasek.setValue(0); self.pasek.setVisible(True)
         self._syg = _SygnalNorm(); self._syg.wynik.connect(self._dodaj_wynik); self._syg.koniec.connect(self._koniec)
 
+        self.pods.setText(f"Sprawdzam {len(lista)} norm – między normami jest {PRZERWA_PKN} s przerwy, żeby PKN nie zablokował połączenia.")
+
         def praca():
-            for i, (nr, wyd) in enumerate(lista):
-                if self._stop:
-                    break
-                stan, opis = sprawdz_norme(nr, wyd)
-                self._syg.wynik.emit(i + 1, [nr, wyd, stan, opis])
-                if stan == "blad" and i == 0:
-                    break  # PKN nie odpowiada – nie czekaj na każdą normę
+            sprawdz_liste_norm(lista, lambda: self._stop, lambda n, w: self._syg.wynik.emit(n, w))
             self._syg.koniec.emit()
         self._watek = threading.Thread(target=praca, daemon=True); self._watek.start()
 
@@ -6226,10 +6256,15 @@ class OknoAktualnosciNorm(QDialog):
         self.pasek.setVisible(False)
         self.b_spr.setEnabled(True); self.b_spr.setText("Sprawdź teraz")
         self.b_spr.clicked.disconnect(); self.b_spr.clicked.connect(self.sprawdz)
-        if self._nowe and self._nowe[0][2] == "blad" and len(self._nowe) == 1:
-            QMessageBox.information(self, APP, "Katalog PKN nie odpowiada programowi (" + self._nowe[0][3].split(": ", 1)[-1] + ").\n\n"
-                                    "Możesz sprawdzić normy w przeglądarce: zaznacz normę na liście i kliknij „Otwórz w przeglądarce” "
-                                    "albo kliknij ją dwa razy.")
+        bledy = [x for x in self._nowe if x[2] == "blad"]
+        if bledy:
+            ok = sum(1 for x in self._nowe if x[2] not in ("blad", "nie"))
+            self.tylko.setChecked(False)
+            QMessageBox.information(self, APP, f"Katalog PKN przestał odpowiadać (sprawdzono {ok} z {len(self._nowe)} norm).\n"
+                                    "Powód: " + bledy[0][3].split(": ", 1)[-1] + "\n\n"
+                                    "Pozostałe normy są na liście jako „nie sprawdzono” – dwuklik otwiera normę w przeglądarce.\n\n"
+                                    "Jeśli sklep.pkn.pl nie otwiera się też w przeglądarce, PKN mógł na jakiś czas zablokować "
+                                    "Twoje połączenie. Zwykle mija to po kilku godzinach – spróbuj ponownie jutro.")
 
     def otworz(self, *_):
         r = self.t.currentRow()
