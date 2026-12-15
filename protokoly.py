@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """Protokoły Pomiarów – program do protokołów z pomiarów elektrycznych (wzorowany na PROTON+)."""
-import os, sys, json, copy, sqlite3, shutil, datetime, html, re, random, urllib.request, webbrowser, tempfile, subprocess, threading
+import os, sys, json, copy, sqlite3, shutil, datetime, html, re, urllib.request, webbrowser, tempfile, subprocess, threading
 
 from PySide6.QtCore import Qt, QDate, QSize, QSizeF, QRectF, QMarginsF, QObject, Signal, QTimer, QByteArray, QBuffer, QIODevice, QUrl
 from PySide6.QtGui import (QAction, QColor, QBrush, QFont, QTextDocument, QPageLayout, QPageSize, QKeySequence,
@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.37"  # eksport 1.37   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.39"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -115,6 +115,14 @@ AKTY = """Akty prawne i dokumenty normalizacyjne
 
 
 # Rodzaje dokumentów dodatkowych (normy) – do czego się odnoszą
+NORMY_OGOLNE_2026_V1 = """- Ustawa z dnia 7 lipca 1994 r. – Prawo budowlane (Dz. U. z 2026 r. poz. 524 z późn. zm.) – art. 62 (kontrole okresowe obiektów budowlanych)
+- Ustawa z dnia 10 kwietnia 1997 r. – Prawo energetyczne (Dz. U. z 2026 r. poz. 43 z późn. zm.)
+- Rozporządzenie Ministra Finansów i Gospodarki z dnia 20 listopada 2026 r. w sprawie warunków technicznych, jakim powinny odpowiadać budynki i ich usytuowanie, oraz warunków technicznych użytkowania budynków mieszkalnych (Dz. U. z 2026 r. poz. 1579)
+- Rozporządzenie Ministra Klimatu i Środowiska z dnia 1 lipca 2022 r. w sprawie szczegółowych zasad stwierdzania posiadania kwalifikacji przez osoby zajmujące się eksploatacją urządzeń, instalacji i sieci (Dz. U. z 2022 r. poz. 1392)
+- PN-HD 60364-1:2010 Instalacje elektryczne niskiego napięcia – Część 1: Wymagania podstawowe, ustalanie ogólnych charakterystyk, definicje
+- PN-HD 60364-6:2016-07 Instalacje elektryczne niskiego napięcia – Część 6: Sprawdzanie
+- PN-EN 61557-1 Bezpieczeństwo elektryczne w niskonapięciowych sieciach elektroenergetycznych o napięciach przemiennych do 1000 V i stałych do 1500 V – Urządzenia przeznaczone do sprawdzania, pomiarów lub monitorowania środków ochronnych – Część 1: Wymagania ogólne"""
+
 RODZ_DOK = [("Ogólne (wszystkie pomiary)", ""),
             ("SWZ – samoczynne wyłączenie zasilania", "SWZ"),
             ("RI – rezystancja izolacji", "RI-"),
@@ -129,13 +137,51 @@ def kody_dok(etykieta):
 
 
 NORMY_2026 = [
- ("Akty prawne i normy – ogólne", "Ogólne (wszystkie pomiary)", True, """- Ustawa z dnia 7 lipca 1994 r. – Prawo budowlane (Dz. U. z 2026 r. poz. 524 z późn. zm.) – art. 62 (kontrole okresowe obiektów budowlanych)
+ ("Akty prawne i normy – ogólne", "Ogólne (wszystkie pomiary)", True, """AKTY PRAWNE
+- Ustawa z dnia 7 lipca 1994 r. – Prawo budowlane (Dz. U. z 2026 r. poz. 524 z późn. zm.) – art. 62 (kontrole okresowe obiektów budowlanych)
 - Ustawa z dnia 10 kwietnia 1997 r. – Prawo energetyczne (Dz. U. z 2026 r. poz. 43 z późn. zm.)
 - Rozporządzenie Ministra Finansów i Gospodarki z dnia 20 listopada 2026 r. w sprawie warunków technicznych, jakim powinny odpowiadać budynki i ich usytuowanie, oraz warunków technicznych użytkowania budynków mieszkalnych (Dz. U. z 2026 r. poz. 1579)
 - Rozporządzenie Ministra Klimatu i Środowiska z dnia 1 lipca 2022 r. w sprawie szczegółowych zasad stwierdzania posiadania kwalifikacji przez osoby zajmujące się eksploatacją urządzeń, instalacji i sieci (Dz. U. z 2022 r. poz. 1392)
-- PN-HD 60364-1:2010 Instalacje elektryczne niskiego napięcia – Część 1: Wymagania podstawowe, ustalanie ogólnych charakterystyk, definicje
-- PN-HD 60364-6:2016-07 Instalacje elektryczne niskiego napięcia – Część 6: Sprawdzanie
-- PN-EN 61557-1 Bezpieczeństwo elektryczne w niskonapięciowych sieciach elektroenergetycznych o napięciach przemiennych do 1000 V i stałych do 1500 V – Urządzenia przeznaczone do sprawdzania, pomiarów lub monitorowania środków ochronnych – Część 1: Wymagania ogólne"""),
+
+NORMY – INSTALACJE ELEKTRYCZNE NISKIEGO NAPIĘCIA (PN-HD 60364)
+- PN-HD 60364-1:2010 Część 1: Wymagania podstawowe, ustalanie ogólnych charakterystyk, definicje
+- PN-HD 60364-4-41:2017-09 Część 4-41: Ochrona dla zapewnienia bezpieczeństwa – Ochrona przed porażeniem elektrycznym
+- PN-HD 60364-4-42:2011 Część 4-42: Ochrona dla zapewnienia bezpieczeństwa – Ochrona przed skutkami oddziaływania cieplnego
+- PN-HD 60364-4-43 Część 4-43: Ochrona dla zapewnienia bezpieczeństwa – Ochrona przed prądem przetężeniowym
+- PN-HD 60364-4-442:2012 Część 4-442: Ochrona dla zapewnienia bezpieczeństwa – Ochrona instalacji niskiego napięcia przed przepięciami dorywczymi
+- PN-HD 60364-4-443 Część 4-443: Ochrona dla zapewnienia bezpieczeństwa – Ochrona przed zaburzeniami napięciowymi i elektromagnetycznymi – Ochrona przed przepięciami atmosferycznymi lub łączeniowymi
+- PN-HD 60364-5-51:2011 Część 5-51: Dobór i montaż wyposażenia elektrycznego – Postanowienia ogólne
+- PN-HD 60364-5-52:2011 Część 5-52: Dobór i montaż wyposażenia elektrycznego – Oprzewodowanie
+- PN-HD 60364-5-53 Część 5-53: Dobór i montaż wyposażenia elektrycznego – Aparatura rozdzielcza i sterownicza
+- PN-HD 60364-5-54:2011 Część 5-54: Dobór i montaż wyposażenia elektrycznego – Układy uziemiające i przewody ochronne
+- PN-HD 60364-5-56 Część 5-56: Dobór i montaż wyposażenia elektrycznego – Instalacje bezpieczeństwa
+- PN-HD 60364-6:2016-07 Część 6: Sprawdzanie
+- PN-HD 60364-7-701 Część 7-701: Wymagania dotyczące specjalnych instalacji lub lokalizacji – Pomieszczenia wyposażone w wannę lub prysznic
+
+NORMY – PRZYRZĄDY POMIAROWE (PN-EN 61557)
+- PN-EN 61557-1 Część 1: Wymagania ogólne
+- PN-EN 61557-2 Część 2: Rezystancja izolacji
+- PN-EN 61557-3 Część 3: Impedancja pętli zwarcia
+- PN-EN 61557-4 Część 4: Rezystancja przewodów uziemiających, ochronnych i wyrównawczych
+- PN-EN 61557-5 Część 5: Rezystancja uziemienia
+- PN-EN 61557-6 Część 6: Skuteczność zabezpieczeń różnicowoprądowych (RCD) w sieciach TT, TN i IT
+- PN-EN 61557-10 Część 10: Wielofunkcyjne urządzenia pomiarowe do sprawdzania, pomiarów lub monitorowania środków ochronnych
+
+NORMY – APARATURA I OZNACZENIA
+- PN-EN 61140 Ochrona przed porażeniem prądem elektrycznym – Wspólne aspekty instalacji i urządzeń
+- PN-EN 60445:2010 Zasady podstawowe i bezpieczeństwa przy współdziałaniu człowieka z maszyną, znakowanie i identyfikacja – Identyfikacja zacisków urządzeń i zakończeń przewodów
+- PN-HD 308 S2:2007 Identyfikacja żył w kablach i przewodach oraz w przewodach sznurowych
+- PN-EN 60898-1 Wyłączniki do zabezpieczeń przetężeniowych instalacji domowych i podobnych
+- PN-EN 60269-1 Bezpieczniki topikowe niskonapięciowe – Część 1: Wymagania ogólne
+- PN-EN 61008-1 Wyłączniki różnicowoprądowe bez wbudowanego zabezpieczenia nadprądowego (RCCB)
+- PN-EN 61009-1 Wyłączniki różnicowoprądowe z wbudowanym zabezpieczeniem nadprądowym (RCBO)
+
+NORMY – OCHRONA ODGROMOWA
+- PN-EN 62305-1:2011 Ochrona odgromowa – Część 1: Zasady ogólne
+- PN-EN 62305-2:2012 Ochrona odgromowa – Część 2: Zarządzanie ryzykiem
+- PN-EN 62305-3:2011 Ochrona odgromowa – Część 3: Uszkodzenia fizyczne obiektów i zagrożenie życia
+- PN-EN 62305-4:2011 Ochrona odgromowa – Część 4: Urządzenia elektryczne i elektroniczne w obiektach
+- PN-EN IEC 62305-1…4:2025 (nowe wydania – gdy instalacja była projektowana według nich)"""),
  ("Normy – SWZ (samoczynne wyłączenie zasilania)", "SWZ – samoczynne wyłączenie zasilania", False, """- PN-HD 60364-4-41:2017-09 Instalacje elektryczne niskiego napięcia – Część 4-41: Ochrona dla zapewnienia bezpieczeństwa – Ochrona przed porażeniem elektrycznym
 - PN-HD 60364-6:2016-07 Instalacje elektryczne niskiego napięcia – Część 6: Sprawdzanie (pomiar impedancji pętli zwarcia)
 - PN-EN 61557-3 … Część 3: Impedancja pętli zwarcia
@@ -228,6 +274,16 @@ class Baza:
             # stary ogólny szablon (z nieaktualnymi warunkami technicznymi z 2002 r.) – usuwany, jeśli nie był zmieniany
             c.execute("DELETE FROM szablony WHERE tytul='Akty prawne i dokumenty normalizacyjne' AND tresc=?", (AKTY,))
             c.execute("INSERT INTO meta VALUES('normy_2026','1')")
+        if not self.q1("SELECT 1 FROM meta WHERE klucz='normy_ogolne_v2'"):
+            # pełna lista ogólnych aktów i norm – podmień, jeśli szablon nie był zmieniany; inaczej dodaj obok
+            pelna = next(t for tyt, r_, d_, t in NORMY_2026 if tyt == "Akty prawne i normy – ogólne")
+            r = self.q1("SELECT id, tresc FROM szablony WHERE tytul='Akty prawne i normy – ogólne'")
+            if r and (r["tresc"] or "").strip() == NORMY_OGOLNE_2026_V1.strip():
+                c.execute("UPDATE szablony SET tresc=? WHERE id=?", (pelna, r["id"]))
+            elif not self.q1("SELECT 1 FROM szablony WHERE tytul='Akty prawne i normy – pełna lista'"):
+                c.execute("INSERT INTO szablony(tytul,tresc,typy,domyslny) VALUES(?,?,?,0)",
+                          ("Akty prawne i normy – pełna lista", pelna, "Ogólne (wszystkie pomiary)"))
+            c.execute("INSERT INTO meta VALUES('normy_ogolne_v2','1')")
         if not self.q1("SELECT 1 FROM meta WHERE klucz='nazwy_v3'"):
             # ujednolicenie nazw: "S301B", "S201-B" -> "S301 B", "S201 B"; F&F po Legrandzie
             for z in self.q("SELECT id, nazwa FROM zabezpieczenia WHERE rodzaj='N'"):
@@ -636,192 +692,14 @@ def oblicz(typ, params, d):
     return d
 
 
-def _czy_3faz(nazwa):
-    n = (nazwa or "").lower()
-    return any(w in n for w in ("3f", "3-f", "trójfaz", "trojfaz", "siła", "sila", "wlz", "rozdzielnic", "kuchenk", "płyt", "plyt", "indukc", "piekarnik", "pomp"))
+RW_START = {"ODGR": 30, "UZIOM": 10}
 
 
-def domyslne_ustawienia_gen():
-    u = wczytaj_ustawienia()
-    return {
-        "ri_baza": float(u.get("gen_ri_baza", 1060.0)),
-        "ri_pierwsza": bool(u.get("gen_ri_pierwsza", False)),
-        "ri_procent": float(u.get("gen_ri_procent", 5.0)),
-        "ri_miejsca": int(u.get("gen_ri_miejsca", 0)),
-        "swz_baza": float(u.get("gen_swz_baza", 0.69)),
-        "swz_odchylenie": float(u.get("gen_swz_odchylenie", 15.0)),
-        "swz_miejsca": int(u.get("gen_swz_miejsca", 2)),
-        "swz_pilnuj_zs": bool(u.get("gen_swz_pilnuj_zs", True)),
-    }
-
-
-def zapisz_ustawienia_gen(cfg):
-    u = wczytaj_ustawienia()
-    u["gen_ri_baza"] = float(cfg.get("ri_baza", 1060.0))
-    u["gen_ri_pierwsza"] = bool(cfg.get("ri_pierwsza", False))
-    u["gen_ri_procent"] = float(cfg.get("ri_procent", 5.0))
-    u["gen_ri_miejsca"] = int(cfg.get("ri_miejsca", 0))
-    u["gen_swz_baza"] = float(cfg.get("swz_baza", 0.69))
-    u["gen_swz_odchylenie"] = float(cfg.get("swz_odchylenie", 15.0))
-    u["gen_swz_miejsca"] = int(cfg.get("swz_miejsca", 2))
-    u["gen_swz_pilnuj_zs"] = bool(cfg.get("swz_pilnuj_zs", True))
-    zapisz_ustawienia(u)
-
-
-def _zaokraglij_gen(val, miejsca):
-    m = max(0, int(miejsca))
-    return int(round(val)) if m == 0 else round(val, m)
-
-
-def _losuj_wokol(baza, procent, miejsca, minimum=None, maksimum=None):
-    p = max(0.0, float(procent)) / 100.0
-    dol = baza * (1.0 - p)
-    gora = baza * (1.0 + p)
-    if minimum is not None:
-        dol = max(dol, minimum)
-        gora = max(gora, dol)
-    if maksimum is not None:
-        gora = min(gora, maksimum)
-        dol = min(dol, gora)
-    v = random.uniform(dol, gora) if gora > dol else dol
-    return _zaokraglij_gen(v, miejsca)
-
-
-def _nastepne_pola_ri_1f(typ, d):
-    """Zwraca zestaw kolumn dla kolejnego kliknięcia 1f (L1 -> L2 -> L3 -> wyczyść)."""
-    if typ in ("RI-TNS", "RI-TT"):
-        cykl = [
-            ["RL1-PE", "RL1-N", "RN-PE"],
-            ["RL2-PE", "RL2-N", "RN-PE"],
-            ["RL3-PE", "RL3-N", "RN-PE"],
-            [],
-        ]
-        if any(num(d.get(k)) is not None for k in ("RL1-L2", "RL2-L3", "RL3-L1")):
-            return cykl[0]
-        if num(d.get("RL1-PE")) is not None or num(d.get("RL1-N")) is not None:
-            return cykl[1]
-        if num(d.get("RL2-PE")) is not None or num(d.get("RL2-N")) is not None:
-            return cykl[2]
-        if num(d.get("RL3-PE")) is not None or num(d.get("RL3-N")) is not None:
-            return cykl[3]
-        return cykl[0]
-    else:  # RI-TNC
-        cykl = [
-            ["RL1-PEN"],
-            ["RL2-PEN"],
-            ["RL3-PEN"],
-            [],
-        ]
-        if any(num(d.get(k)) is not None for k in ("RL1-L2", "RL2-L3", "RL3-L1")):
-            return cykl[0]
-        if num(d.get("RL1-PEN")) is not None:
-            return cykl[1]
-        if num(d.get("RL2-PEN")) is not None:
-            return cykl[2]
-        if num(d.get("RL3-PEN")) is not None:
-            return cykl[3]
-        return cykl[0]
-
-
-def generuj_wynik_wiersza(typ, params, d, nadpisz=False, cfg=None, tryb_ri=None):
-    """Uzupełnia realistyczne wyniki pomiarowe (pozytywne) wg ustawień generatora (wzorzec PROTON+)."""
-    cfg = cfg or domyslne_ustawienia_gen()
-    oblicz(typ, params, d)
-    if typ == "SWZ":
-        zs = d.get("Zs")
-        if zs is None:
-            ia = num(d.get("Ia")) or 80.0
-            u0 = num((params or {}).get("U0")) or 230.0
-            wk = num((params or {}).get("Wk")) or 1.0
-            zs = round(u0 / (ia * wk), 2)
-        if nadpisz or num(d.get("Zsz")) is None:
-            baza = float(cfg.get("swz_baza", 0.69))
-            odch = float(cfg.get("swz_odchylenie", 15.0))
-            miejsca = int(cfg.get("swz_miejsca", 2))
-            pilnuj = bool(cfg.get("swz_pilnuj_zs", True))
-            maks = round(zs * 0.90, 2) if (pilnuj and zs is not None) else None
-            baza_ef = min(baza, maks) if (maks is not None and baza > maks) else baza
-            d["Zsz"] = _losuj_wokol(baza_ef, odch, miejsca, minimum=0.05, maksimum=maks)
-    elif typ.startswith("RI-"):
-        up = num((params or {}).get("Up")) or 500
-        rw = 0.5 if up <= 250 else 1.0
-        wszystkie = [k[0] for k in TYPY[typ]["kol"] if k[2] == "n"]
-
-        if tryb_ri == "1F":
-            pola = _nastepne_pola_ri_1f(typ, d)
-            for k in wszystkie:
-                d[k] = ""
-            if not pola:
-                oblicz(typ, params, d)
-                return d
-        elif tryb_ri == "3F":
-            pola = ["RL1-L2", "RL2-L3", "RL3-L1", "RL1-PE", "RL2-PE", "RL3-PE", "RL1-N", "RL2-N", "RL3-N", "RN-PE"] if typ in ("RI-TNS", "RI-TT") else ["RL1-L2", "RL2-L3", "RL3-L1", "RL1-PEN", "RL2-PEN", "RL3-PEN"]
-            for k in wszystkie:
-                if k not in pola:
-                    d[k] = ""
-        else:
-            trojfaz = _czy_3faz(d.get("nazwa"))
-            if typ in ("RI-TNS", "RI-TT"):
-                pola = ["RL1-L2", "RL2-L3", "RL3-L1", "RL1-PE", "RL2-PE", "RL3-PE", "RL1-N", "RL2-N", "RL3-N", "RN-PE"] if trojfaz else ["RL1-PE", "RL1-N", "RN-PE"]
-            else:
-                pola = ["RL1-L2", "RL2-L3", "RL3-L1", "RL1-PEN", "RL2-PEN", "RL3-PEN"] if trojfaz else ["RL1-PEN"]
-
-        istniejace = [k for k in pola if num(d.get(k)) is not None]
-        if not istniejace or nadpisz or tryb_ri in ("1F", "3F"):
-            baza_dom = float(cfg.get("ri_baza", 1060.0))
-            uzyj_pierwszej = bool(cfg.get("ri_pierwsza", False))
-            procent = float(cfg.get("ri_procent", 5.0))
-            miejsca = int(cfg.get("ri_miejsca", 0))
-            pierwsza_wart = None
-            if uzyj_pierwszej and tryb_ri != "1F":
-                for k in pola:
-                    v0 = num(d.get(k))
-                    if v0 is not None:
-                        pierwsza_wart = v0
-                        break
-            baza = pierwsza_wart if pierwsza_wart is not None else baza_dom
-            for idx_k, k in enumerate(pola):
-                if uzyj_pierwszej and pierwsza_wart is not None and idx_k == 0 and num(d.get(k)) is not None:
-                    continue
-                if nadpisz or tryb_ri in ("1F", "3F") or num(d.get(k)) is None:
-                    d[k] = _losuj_wokol(baza, procent, miejsca, minimum=rw + 1.0)
-    elif typ == "RCD":
-        if nadpisz or not str(d.get("rodz") or "").strip():
-            d["rodz"] = "AC"
-        i_n = num(d.get("In"))
-        if i_n is None or nadpisz:
-            i_n = 30.0
-            d["In"] = 30
-        if nadpisz or num(d.get("IA")) is None:
-            d["IA"] = round(i_n * random.uniform(0.65, 0.88), 1)
-        if nadpisz or num(d.get("tA")) is None:
-            selektywny = "S" in str(d.get("rodz") or "").upper()
-            d["tA"] = random.randint(145, 260) if selektywny else random.randint(14, 34)
-    elif typ in ("ODGR", "UZIOM"):
-        kr = num((params or {}).get("kr")) or 1.0
-        rw = num(d.get("Rw"))
-        if rw is None:
-            rw = 10.0
-            d["Rw"] = 10
-        if typ == "ODGR" and (nadpisz or not str(d.get("ciag") or "").strip()):
-            d["ciag"] = "Tak"
-        if nadpisz or num(d.get("Ruz")) is None:
-            max_ruz = max(0.8, (rw / kr) * 0.68)
-            min_ruz = min(1.2, max_ruz * 0.45)
-            d["Ruz"] = round(random.uniform(min_ruz, max_ruz), 2)
-    elif typ == "POCHR":
-        rd = num(d.get("Rd"))
-        if rd is None:
-            rd = 1.0
-            d["Rd"] = 1.0
-        if nadpisz or num(d.get("R")) is None:
-            max_r = max(0.05, min(rd * 0.45, 0.42))
-            d["R"] = round(random.uniform(0.03, max_r), 2)
-    elif typ == "OGL":
-        if nadpisz or not str(d.get("wynik") or "").strip():
-            d["wynik"] = "Tak"
-    oblicz(typ, params, d)
-    return d
+def rw_domyslne(typ):
+    """Wymagana rezystancja Rw dla nowego wiersza: ostatnio wpisana w programie, na start jak w PROTON+."""
+    v = wczytaj_ustawienia().get("rw_" + typ)
+    v = v if isinstance(v, (int, float)) else RW_START.get(typ, 10)
+    return int(v) if float(v).is_integer() else v
 
 # ============================================================ POMOCNICZE WIDŻETY
 def q2s(qd):
@@ -2029,9 +1907,6 @@ class KreatorWierszy(QDialog):
             self.lz = QLabel("Zabezpieczenie: (nie wybrano – możesz uzupełnić później)")
             hz.addWidget(self.lz); hz.addWidget(btn("Wybierz zabezpieczenie…", self.wybierz_zab)); hz.addStretch()
             lay.addLayout(hz)
-        self.gen_wyniki = QCheckBox("Wypełnij od razu przykładowymi wynikami pomiarów (pozytywnymi)")
-        self.gen_wyniki.setChecked(True)
-        lay.addWidget(self.gen_wyniki)
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.button(QDialogButtonBox.Ok).setText("Utwórz wiersze")
         bb.accepted.connect(self.accept); bb.rejected.connect(self.reject); lay.addWidget(bb)
@@ -2045,265 +1920,6 @@ class KreatorWierszy(QDialog):
 
     def zaznaczone(self, lw):
         return [lw.item(i).text() for i in range(lw.count()) if lw.item(i).checkState() == Qt.Checked]
-
-
-class DialogUstawieniaGeneratoraRI(QDialog):
-    """Okno ustawień generatora wartości losowych RI (wzorowane na PROTON+)."""
-    def __init__(self, rodzic):
-        super().__init__(rodzic)
-        self.setWindowTitle("Ustawienia generatora wartości losowych (RI)")
-        self.setMinimumWidth(470)
-        cfg = domyslne_ustawienia_gen()
-        lay = QVBoxLayout(self)
-
-        g1 = QGroupBox("Wartość bazowa")
-        f1 = QGridLayout(g1)
-        lbl1 = QLabel("Wartość bazowa określa poziom wokół której będą generowane\nwartości losowe [MΩ]:")
-        lbl1.setWordWrap(True)
-        self.baza = QDoubleSpinBox()
-        self.baza.setRange(1.0, 999999.0)
-        self.baza.setDecimals(2)
-        self.baza.setSingleStep(10.0)
-        self.baza.setValue(cfg["ri_baza"])
-        self.baza.setMinimumWidth(110)
-        self.pierwsza = QCheckBox("Wykorzystaj wartość pierwszej kolumny jako wartość bazową")
-        self.pierwsza.setChecked(cfg["ri_pierwsza"])
-        f1.addWidget(lbl1, 0, 0)
-        f1.addWidget(self.baza, 0, 1, Qt.AlignRight)
-        f1.addWidget(self.pierwsza, 1, 0, 1, 2)
-        lay.addWidget(g1)
-
-        g2 = QGroupBox("Zakres procentowy")
-        f2 = QGridLayout(g2)
-        lbl2 = QLabel("Zakres procentowy wyraża o ile procent maksymalnie\nwygenerowana wartość może być większa lub mniejsza od wartości bazowej [%]:")
-        lbl2.setWordWrap(True)
-        self.procent = QDoubleSpinBox()
-        self.procent.setRange(0.0, 95.0)
-        self.procent.setDecimals(1)
-        self.procent.setSingleStep(1.0)
-        self.procent.setValue(cfg["ri_procent"])
-        self.procent.setMinimumWidth(110)
-        f2.addWidget(lbl2, 0, 0)
-        f2.addWidget(self.procent, 0, 1, Qt.AlignRight)
-        lay.addWidget(g2)
-
-        g3 = QGroupBox("Miejsca po przecinku")
-        f3 = QGridLayout(g3)
-        lbl3 = QLabel("Określa liczbę miejsc po przecinku generowanych wartości:")
-        lbl3.setWordWrap(True)
-        self.miejsca = QSpinBox()
-        self.miejsca.setRange(0, 3)
-        self.miejsca.setValue(cfg["ri_miejsca"])
-        self.miejsca.setMinimumWidth(110)
-        f3.addWidget(lbl3, 0, 0)
-        f3.addWidget(self.miejsca, 0, 1, Qt.AlignRight)
-        lay.addWidget(g3)
-
-        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        bb.button(QDialogButtonBox.Ok).setText("OK")
-        bb.button(QDialogButtonBox.Cancel).setText("Anuluj")
-        bb.accepted.connect(self.zapisz)
-        bb.rejected.connect(self.reject)
-        lay.addWidget(bb)
-
-    def zapisz(self):
-        cfg = domyslne_ustawienia_gen()
-        cfg["ri_baza"] = self.baza.value()
-        cfg["ri_pierwsza"] = self.pierwsza.isChecked()
-        cfg["ri_procent"] = self.procent.value()
-        cfg["ri_miejsca"] = self.miejsca.value()
-        zapisz_ustawienia_gen(cfg)
-        self.accept()
-
-
-class DialogWypelnijSWZ(QDialog):
-    """Okno wypełniania wartości pomiarowych Zsz (wzorowane na PROTON+)."""
-    def __init__(self, rodzic, domyslny_zakres="wszystkie_tabela", pokaz_wszystkie_tabele=True):
-        super().__init__(rodzic)
-        self.setWindowTitle("Wypełnij wartości pomiarowe – SWZ (Zsz [Ω])")
-        self.setMinimumWidth(480)
-        cfg = domyslne_ustawienia_gen()
-        lay = QVBoxLayout(self)
-
-        top = QGridLayout()
-        top.addWidget(QLabel("Wypełnij wartości (Zsz [Ω]):"), 0, 0)
-        top.addWidget(QLabel("Odchylenie [%]:"), 0, 1)
-        top.addWidget(QLabel("Miejsca po przecinku:"), 0, 2)
-
-        self.baza = QDoubleSpinBox()
-        self.baza.setRange(0.01, 999.0)
-        self.baza.setDecimals(2)
-        self.baza.setSingleStep(0.05)
-        self.baza.setValue(cfg["swz_baza"])
-
-        self.odch = QDoubleSpinBox()
-        self.odch.setRange(0.0, 95.0)
-        self.odch.setDecimals(1)
-        self.odch.setSingleStep(1.0)
-        self.odch.setValue(cfg["swz_odchylenie"])
-
-        self.miejsca = QSpinBox()
-        self.miejsca.setRange(1, 3)
-        self.miejsca.setValue(cfg["swz_miejsca"])
-
-        top.addWidget(self.baza, 1, 0)
-        top.addWidget(self.odch, 1, 1)
-        top.addWidget(self.miejsca, 1, 2)
-        lay.addLayout(top)
-
-        self.pilnuj = QCheckBox("Pilnuj dopuszczalnej wartości Zs z zabezpieczenia (zostaw min. 10% zapasu, aby ocena była „Tak”)")
-        self.pilnuj.setChecked(cfg["swz_pilnuj_zs"])
-        lay.addWidget(self.pilnuj)
-
-        grp = QGroupBox("Opcje zakresu")
-        gl = QVBoxLayout(grp)
-        from PySide6.QtWidgets import QRadioButton
-        self.rb_zazn = QRadioButton("Zaznaczone pomiary (w bieżącej tabeli)")
-        self.rb_tab = QRadioButton("Wszystkie pomiary (w bieżącej tabeli)")
-        self.rb_puste_tab = QRadioButton("Tylko puste pomiary (w bieżącej tabeli)")
-        self.rb_all = QRadioButton("Wszystkie tabele SWZ w całym protokole (wszystkie mieszkania)")
-        self.rb_puste_all = QRadioButton("Tylko puste pomiary we wszystkich tabelach SWZ w protokole")
-
-        mapa = {
-            "zaznaczone": self.rb_zazn,
-            "wszystkie_tabela": self.rb_tab,
-            "puste_tabela": self.rb_puste_tab,
-            "wszystkie_protokol": self.rb_all,
-            "puste_protokol": self.rb_puste_all,
-        }
-        if not pokaz_wszystkie_tabele:
-            self.rb_zazn.setVisible(False)
-            self.rb_tab.setVisible(False)
-            self.rb_puste_tab.setVisible(False)
-            if domyslny_zakres not in ("wszystkie_protokol", "puste_protokol"):
-                domyslny_zakres = "puste_protokol"
-        mapa.get(domyslny_zakres, self.rb_tab).setChecked(True)
-
-        for rb in (self.rb_zazn, self.rb_tab, self.rb_puste_tab, self.rb_all, self.rb_puste_all):
-            if rb.isVisible():
-                gl.addWidget(rb)
-        lay.addWidget(grp)
-
-        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        bb.button(QDialogButtonBox.Ok).setText("OK")
-        bb.button(QDialogButtonBox.Cancel).setText("Anuluj")
-        bb.accepted.connect(self.zapisz)
-        bb.rejected.connect(self.reject)
-        lay.addWidget(bb)
-
-    def zakres(self):
-        if self.rb_zazn.isChecked():
-            return "zaznaczone"
-        if self.rb_tab.isChecked():
-            return "wszystkie_tabela"
-        if self.rb_puste_tab.isChecked():
-            return "puste_tabela"
-        if self.rb_all.isChecked():
-            return "wszystkie_protokol"
-        return "puste_protokol"
-
-    def zapisz(self):
-        cfg = domyslne_ustawienia_gen()
-        cfg["swz_baza"] = self.baza.value()
-        cfg["swz_odchylenie"] = self.odch.value()
-        cfg["swz_miejsca"] = self.miejsca.value()
-        cfg["swz_pilnuj_zs"] = self.pilnuj.isChecked()
-        zapisz_ustawienia_gen(cfg)
-        self.accept()
-
-
-class DialogGeneratorZbiorczy(QDialog):
-    """Zbiorczy kreator generowania pomiarów z poziomu „Wyniki pomiarów” dla całego protokołu."""
-    def __init__(self, rodzic):
-        super().__init__(rodzic)
-        self.setWindowTitle("Generuj pomiary w całym protokole (RI, SWZ, OGL i pozostałe)")
-        self.setMinimumWidth(520)
-        cfg = domyslne_ustawienia_gen()
-        lay = QVBoxLayout(self)
-
-        lay.addWidget(QLabel("Ustaw parametry generatora i wybierz, które tabele w całym obiekcie uzupełnić:"))
-
-        # Sekcja RI
-        gri = QGroupBox("Rezystancja izolacji (RI-TNS, RI-TNC, RI-TT)")
-        fri = QGridLayout(gri)
-        self.chk_ri = QCheckBox("Generuj pomiary RI (1-fazowe i 3-fazowe wg nazw obwodów)")
-        self.chk_ri.setChecked(True)
-        fri.addWidget(self.chk_ri, 0, 0, 1, 4)
-        fri.addWidget(QLabel("Wartość bazowa [MΩ]:"), 1, 0)
-        self.ri_baza = QDoubleSpinBox(); self.ri_baza.setRange(1.0, 999999.0); self.ri_baza.setDecimals(2); self.ri_baza.setValue(cfg["ri_baza"])
-        fri.addWidget(self.ri_baza, 1, 1)
-        fri.addWidget(QLabel("Zakres [%]:"), 1, 2)
-        self.ri_proc = QDoubleSpinBox(); self.ri_proc.setRange(0.0, 95.0); self.ri_proc.setDecimals(1); self.ri_proc.setValue(cfg["ri_procent"])
-        fri.addWidget(self.ri_proc, 1, 3)
-        self.ri_pierwsza = QCheckBox("Wykorzystaj wartość 1. kolumny jako bazową (jeśli już wpisana)")
-        self.ri_pierwsza.setChecked(cfg["ri_pierwsza"])
-        fri.addWidget(self.ri_pierwsza, 2, 0, 1, 2)
-        fri.addWidget(QLabel("Miejsca po przecinku:"), 2, 2)
-        self.ri_miejsca = QSpinBox(); self.ri_miejsca.setRange(0, 3); self.ri_miejsca.setValue(cfg["ri_miejsca"])
-        fri.addWidget(self.ri_miejsca, 2, 3)
-        lay.addWidget(gri)
-
-        # Sekcja SWZ
-        gswz = QGroupBox("Samoczynne wyłączenie zasilania (SWZ)")
-        fswz = QGridLayout(gswz)
-        self.chk_swz = QCheckBox("Generuj pomiary SWZ (impedancja pętli zwarcia Zsz)")
-        self.chk_swz.setChecked(True)
-        fswz.addWidget(self.chk_swz, 0, 0, 1, 4)
-        fswz.addWidget(QLabel("Wartość bazowa Zsz [Ω]:"), 1, 0)
-        self.swz_baza = QDoubleSpinBox(); self.swz_baza.setRange(0.01, 999.0); self.swz_baza.setDecimals(2); self.swz_baza.setSingleStep(0.05); self.swz_baza.setValue(cfg["swz_baza"])
-        fswz.addWidget(self.swz_baza, 1, 1)
-        fswz.addWidget(QLabel("Odchylenie [%]:"), 1, 2)
-        self.swz_odch = QDoubleSpinBox(); self.swz_odch.setRange(0.0, 95.0); self.swz_odch.setDecimals(1); self.swz_odch.setValue(cfg["swz_odchylenie"])
-        fswz.addWidget(self.swz_odch, 1, 3)
-        self.swz_pilnuj = QCheckBox("Pilnuj zapasu do Zs z zabezpieczenia (ocena „Tak”)")
-        self.swz_pilnuj.setChecked(cfg["swz_pilnuj_zs"])
-        fswz.addWidget(self.swz_pilnuj, 2, 0, 1, 2)
-        fswz.addWidget(QLabel("Miejsca po przecinku:"), 2, 2)
-        self.swz_miejsca = QSpinBox(); self.swz_miejsca.setRange(1, 3); self.swz_miejsca.setValue(cfg["swz_miejsca"])
-        fswz.addWidget(self.swz_miejsca, 2, 3)
-        lay.addWidget(gswz)
-
-        # Sekcja OGL i inne
-        gogl = QGroupBox("Oględziny (OGL) oraz pozostałe pomiary (RCD, POCHR, UZIOM, ODGR)")
-        fogl = QVBoxLayout(gogl)
-        self.chk_ogl = QCheckBox("Ustaw Oględziny (OGL) na „Tak” (pozytywna)")
-        self.chk_ogl.setChecked(True)
-        self.chk_inne = QCheckBox("Uzupełnij też pozostałe tabele (RCD, POCHR, UZIOM, ODGR)")
-        self.chk_inne.setChecked(True)
-        fogl.addWidget(self.chk_ogl)
-        fogl.addWidget(self.chk_inne)
-        lay.addWidget(gogl)
-
-        # Tryb nadpisywania
-        gtryb = QGroupBox("Tryb zapisu")
-        ftryb = QVBoxLayout(gtryb)
-        from PySide6.QtWidgets import QRadioButton
-        self.rb_puste = QRadioButton("Uzupełnij tylko puste wiersze (nie nadpisuj już wpisanych wyników)")
-        self.rb_nadpisz = QRadioButton("Nadpisz wszystkie wyniki w wybranych tabelach")
-        self.rb_puste.setChecked(True)
-        ftryb.addWidget(self.rb_puste)
-        ftryb.addWidget(self.rb_nadpisz)
-        lay.addWidget(gtryb)
-
-        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
-        bb.button(QDialogButtonBox.Ok).setText("Generuj pomiary")
-        bb.button(QDialogButtonBox.Cancel).setText("Anuluj")
-        bb.accepted.connect(self.zapisz)
-        bb.rejected.connect(self.reject)
-        lay.addWidget(bb)
-
-    def zapisz(self):
-        cfg = domyslne_ustawienia_gen()
-        cfg["ri_baza"] = self.ri_baza.value()
-        cfg["ri_procent"] = self.ri_proc.value()
-        cfg["ri_pierwsza"] = self.ri_pierwsza.isChecked()
-        cfg["ri_miejsca"] = self.ri_miejsca.value()
-        cfg["swz_baza"] = self.swz_baza.value()
-        cfg["swz_odchylenie"] = self.swz_odch.value()
-        cfg["swz_pilnuj_zs"] = self.swz_pilnuj.isChecked()
-        cfg["swz_miejsca"] = self.swz_miejsca.value()
-        zapisz_ustawienia_gen(cfg)
-        self.accept()
 
 
 class PanelTabeli(QWidget):
@@ -2343,40 +1959,13 @@ class PanelTabeli(QWidget):
                 b.setToolTip("Przesuń zaznaczony wiersz w górę" if tekst == "↑" else "Przesuń zaznaczony wiersz w dół")
             tb.addWidget(b)
 
-        # Przyciski generatora zależne od aktywnego typu tabeli
-        self.b_ri_1f = btn("Generuj 1f", lambda: self.generuj_ri_tryb("1F"), QStyle.SP_CommandLink)
-        self.b_ri_1f.setToolTip("Generuj 1-fazowe dla zaznaczonego wiersza (kolejne kliknięcia: L1 → L2 → L3 → wyczyść)")
-
-        self.b_ri_3f = btn("Generuj 3f", lambda: self.generuj_ri_tryb("3F"), QStyle.SP_CommandLink)
-        self.b_ri_3f.setToolTip("Generuj 3-fazowe (wszystkie pary przewodów) dla zaznaczonego wiersza")
-
-        self.b_ri_menu = QPushButton("RI opcje ▾")
-        m_ri = QMenu(self)
-        m_ri.addAction("Generuj 1-fazowe dla CAŁEJ tabeli (L1)", lambda: self.generuj_ri_tryb("1F", cala_tabela=True))
-        m_ri.addAction("Generuj 3-fazowe dla CAŁEJ tabeli", lambda: self.generuj_ri_tryb("3F", cala_tabela=True))
-        m_ri.addSeparator()
-        m_ri.addAction("Ustawienia generatora RI…", self.ustawienia_gen_ri)
-        self.b_ri_menu.setMenu(m_ri)
-
-        self.b_swz_wyp = btn("Wypełnij Zsz…", self.wypelnij_swz_dialog, QStyle.SP_CommandLink)
-        self.b_swz_wyp.setToolTip("Wypełnij wartości pomiarowe Zsz z odchyleniem (zaznaczone, cała tabela lub cały protokół)")
-
         self.b_ogl_tak = btn("Wszystkie: Tak", self.ustaw_ogl_tak, QStyle.SP_DialogApplyButton)
         self.b_ogl_tak.setToolTip("Ustaw wynik „Tak” dla zaznaczonych lub wszystkich punktów oględzin w tabeli")
-
-        self.bg = QPushButton("Generuj wyniki ▾")
-        self.bg.setIcon(self.style().standardIcon(QStyle.SP_CommandLink))
-        mg = QMenu(self)
-        mg.addAction("Uzupełnij puste wyniki w tej tabeli", lambda: self.generuj_wyniki(False, False))
-        mg.addAction("Uzupełnij tylko zaznaczone wiersze", lambda: self.generuj_wyniki(True, False))
-        mg.addSeparator()
-        mg.addAction("Przelicz / nadpisz wszystkie wyniki w tej tabeli", lambda: self.generuj_wyniki(False, True))
-        self.bg.setMenu(mg)
 
         self.b_uwagi = btn("Uwagi", self.edytuj_uwagi_wiersza, QStyle.SP_MessageBoxInformation)
         self.b_uwagi.setToolTip("Dodaj lub edytuj uwagi do zaznaczonego wiersza pomiarowego (Kartoteka uwag / Zestawienie uwag)")
 
-        for b_spec in (self.b_ri_1f, self.b_ri_3f, self.b_ri_menu, self.b_swz_wyp, self.b_ogl_tak, self.b_uwagi, self.bg):
+        for b_spec in (self.b_ogl_tak, self.b_uwagi):
             tb.addWidget(b_spec)
         tb.addStretch()
         lay.addLayout(tb)
@@ -2520,12 +2109,7 @@ class PanelTabeli(QWidget):
         jest_ri = typ.startswith("RI-")
         jest_swz = (typ == "SWZ")
         jest_ogl = (typ == "OGL")
-        self.b_ri_1f.setVisible(jest_ri)
-        self.b_ri_3f.setVisible(jest_ri)
-        self.b_ri_menu.setVisible(jest_ri)
-        self.b_swz_wyp.setVisible(jest_swz)
         self.b_ogl_tak.setVisible(jest_ogl)
-        self.bg.setVisible(not (jest_ri or jest_swz or jest_ogl))
         while self.par_box.count():
             it = self.par_box.takeAt(0)
             if it.widget():
@@ -2645,6 +2229,8 @@ class PanelTabeli(QWidget):
             dop = [o for o in opcje if o.lower() == tekst.lower()]
             tekst = dop[0] if dop else tekst
         r["dane"][k] = tekst
+        if k == "Rw" and self.w["typ"] in ("ODGR", "UZIOM") and num(tekst) is not None:
+            u = wczytaj_ustawienia(); u["rw_" + self.w["typ"]] = num(tekst); zapisz_ustawienia(u)
         if self.w["typ"] == "SWZ" and k in ("In", "ta") and r["dane"].get("typ"):
             ia = self.ed.db.ia(r["dane"]["typ"], num(r["dane"].get("In")), num(r["dane"].get("ta")))
             if ia is not None:
@@ -2999,8 +2585,8 @@ class PanelTabeli(QWidget):
                 if d.zab:
                     n, i_n, ta, ia = d.zab
                     dane.update({"typ": n, "In": i_n, "ta": ta, "Ia": ia})
-                if d.gen_wyniki.isChecked():
-                    generuj_wynik_wiersza(self.w["typ"], self.w["params"], dane, nadpisz=False)
+                if self.w["typ"] in ("ODGR", "UZIOM"):
+                    dane["Rw"] = rw_domyslne(self.w["typ"])
                 nowe.append({"rodzaj": "P", "dane": dane})
         i = self.wiersz_akt()
         poz = i + 1 if i >= 0 else len(self.w["wiersze"])
@@ -3020,70 +2606,6 @@ class PanelTabeli(QWidget):
                 return zazn
         return [i for i, r in enumerate(wiersze) if r["rodzaj"] == "P"]
 
-    def ustawienia_gen_ri(self):
-        DialogUstawieniaGeneratoraRI(self).exec()
-
-    def generuj_ri_tryb(self, tryb, cala_tabela=False):
-        if self.w is None or not self.w["typ"].startswith("RI-"):
-            return
-        wiersze = self.w["wiersze"]
-        akt_r, akt_c = self.t.currentRow(), self.t.currentColumn()
-        if cala_tabela:
-            indeksy = [i for i, r in enumerate(wiersze) if r["rodzaj"] == "P"]
-        else:
-            indeksy = sorted({x.row() for x in self.t.selectedIndexes()
-                              if 0 <= x.row() < len(wiersze) and wiersze[x.row()]["rodzaj"] == "P"})
-            if not indeksy and 0 <= akt_r < len(wiersze) and wiersze[akt_r]["rodzaj"] == "P":
-                indeksy = [akt_r]
-        if not indeksy:
-            QMessageBox.information(self, APP, "Zaznacz wiersz pomiarowy w tabeli RI."); return
-        cfg = domyslne_ustawienia_gen()
-        for i in indeksy:
-            generuj_wynik_wiersza(self.w["typ"], self.w["params"], wiersze[i]["dane"], nadpisz=True, cfg=cfg, tryb_ri=tryb)
-        self.wypelnij()
-        if 0 <= akt_r < self.t.rowCount():
-            self.t.setCurrentCell(akt_r, max(1, akt_c))
-        self.ed.zmieniono()
-
-    def wypelnij_swz_dialog(self):
-        if self.w is None or self.w["typ"] != "SWZ":
-            return
-        zazn = sorted({x.row() for x in self.t.selectedIndexes() if 0 <= x.row() < len(self.w["wiersze"]) and self.w["wiersze"][x.row()]["rodzaj"] == "P"})
-        dom = "zaznaczone" if len(zazn) > 1 else "wszystkie_tabela"
-        dlg = DialogWypelnijSWZ(self, domyslny_zakres=dom, pokaz_wszystkie_tabele=True)
-        if not dlg.exec():
-            return
-        zakres = dlg.zakres()
-        cfg = domyslne_ustawienia_gen()
-        if zakres in ("wszystkie_protokol", "puste_protokol"):
-            nadpisz = (zakres == "wszystkie_protokol")
-            licznik = 0
-            for tab, _ in self.ed.wszystkie_tabele():
-                if tab["typ"] == "SWZ":
-                    for r in tab["wiersze"]:
-                        if r["rodzaj"] == "P":
-                            generuj_wynik_wiersza("SWZ", tab["params"], r["dane"], nadpisz=nadpisz, cfg=cfg)
-                            licznik += 1
-            self.wypelnij(); self.ed.zmieniono()
-            QMessageBox.information(self, APP, f"Zaktualizowano pomiary SWZ ({licznik} wierszy w całym protokole).")
-            return
-
-        if zakres == "zaznaczone":
-            indeksy = zazn if zazn else [i for i, r in enumerate(self.w["wiersze"]) if r["rodzaj"] == "P"]
-            nadpisz = True
-        elif zakres == "wszystkie_tabela":
-            indeksy = [i for i, r in enumerate(self.w["wiersze"]) if r["rodzaj"] == "P"]
-            nadpisz = True
-        else:  # puste_tabela
-            indeksy = [i for i, r in enumerate(self.w["wiersze"]) if r["rodzaj"] == "P"]
-            nadpisz = False
-
-        if not indeksy:
-            QMessageBox.information(self, APP, "Brak wierszy pomiarowych SWZ do uzupełnienia."); return
-        for i in indeksy:
-            generuj_wynik_wiersza("SWZ", self.w["params"], self.w["wiersze"][i]["dane"], nadpisz=nadpisz, cfg=cfg)
-        self.wypelnij(); self.ed.zmieniono()
-
     def ustaw_ogl_tak(self):
         if self.w is None or self.w["typ"] != "OGL":
             return
@@ -3094,25 +2616,6 @@ class PanelTabeli(QWidget):
             self.w["wiersze"][i]["dane"]["wynik"] = "Tak"
             oblicz("OGL", self.w["params"], self.w["wiersze"][i]["dane"])
         self.wypelnij(); self.ed.zmieniono()
-
-    def generuj_wyniki(self, tylko_zaznaczone=False, nadpisz=False):
-        if self.w is None:
-            return
-        wiersze = self.w["wiersze"]
-        if tylko_zaznaczone:
-            indeksy = sorted({x.row() for x in self.t.selectedIndexes()})
-        else:
-            indeksy = list(range(len(wiersze)))
-        zm = 0
-        cfg = domyslne_ustawienia_gen()
-        for i in indeksy:
-            if 0 <= i < len(wiersze) and wiersze[i]["rodzaj"] == "P":
-                generuj_wynik_wiersza(self.w["typ"], self.w["params"], wiersze[i]["dane"], nadpisz=nadpisz, cfg=cfg)
-                zm += 1
-        if zm:
-            self.wypelnij(); self.ed.zmieniono()
-        else:
-            QMessageBox.information(self, APP, "Brak wierszy pomiarowych do uzupełnienia.")
 
     def nowy_wiersz(self, rodzaj):
         d = {}
@@ -3132,6 +2635,8 @@ class PanelTabeli(QWidget):
                 ost_r = wczytaj_ustawienia().get("ost_zab_R")
                 if ost_r:
                     d["typ"] = ost_r
+        if rodzaj == "P" and self.w["typ"] in ("ODGR", "UZIOM") and "Rw" not in d:
+            d["Rw"] = rw_domyslne(self.w["typ"])  # ostatnio wpisana wartość (na start ODGR 30 Ω jak w PROTON+)
         poz = i + 1 if i >= 0 else len(self.w["wiersze"])
         self.w["wiersze"].insert(poz, {"rodzaj": rodzaj, "dane": d})
         self.wypelnij(); self.t.setCurrentCell(poz, 1); self.ed.zmieniono()
@@ -3770,28 +3275,11 @@ class EdycjaProtokolu(QWidget):
         self.p_wyn = QWidget()
         lw = QVBoxLayout(self.p_wyn)
         lw.setContentsMargins(16, 16, 16, 16)
-        lbl_w = QLabel("<b>Wyniki pomiarów – zarządzanie całym obiektem</b><br><br>"
+        lbl_w = QLabel("<b>Wyniki pomiarów</b><br><br>"
                        "Użyj <b>„Dodaj wyniki ▾”</b> na górnym pasku, aby dodać pomieszczenia (np. <i>Mieszkanie 01</i>) "
-                       "oraz tabele pomiarów (SWZ, RI-TNS, OGL…).<br>"
-                       "Poniżej możesz jednym kliknięciem wygenerować wyniki pomiarów dla wszystkich mieszkań naraz:")
+                       "oraz tabele pomiarów (SWZ, RI-TNS, OGL…).")
         lbl_w.setWordWrap(True)
         lw.addWidget(lbl_w)
-
-        box_w = QGroupBox("Zbiorcze generowanie pomiarów (wszystkie mieszkania i pomieszczenia)")
-        lbw = QVBoxLayout(box_w)
-        r1 = QHBoxLayout()
-        r1.addWidget(btn("Kreator zbiorczy (RI, SWZ, OGL – cały obiekt)…", self.otworz_kreator_zbiorczy, QStyle.SP_CommandLink))
-        r1.addWidget(btn("Ustawienia generatora RI…", lambda: DialogUstawieniaGeneratoraRI(self).exec(), QStyle.SP_FileDialogDetailedView))
-        r1.addWidget(btn("Wypełnij wszystkie SWZ (Zsz)…", self.wypelnij_swz_zbiorczo, QStyle.SP_ArrowRight))
-        r1.addStretch()
-        lbw.addLayout(r1)
-
-        r2 = QHBoxLayout()
-        r2.addWidget(btn("Ustaw wszystkie Oględziny (OGL) na „Tak”", self.ustaw_wszystkie_ogl_tak, QStyle.SP_DialogApplyButton))
-        r2.addWidget(btn("Uzupełnij wszystkie puste wyniki w obiekcie", lambda: self.generuj_wszystkie_wyniki(False)))
-        r2.addStretch()
-        lbw.addLayout(r2)
-        lw.addWidget(box_w)
         lw.addStretch()
         for w in (self.p_nag, self.p_wyn, self.p_pom, self.p_tab, self.p_uw, self.p_dok):
             self.stos.addWidget(w)
@@ -4236,95 +3724,6 @@ class EdycjaProtokolu(QWidget):
             else:
                 out.append((w, ""))
         return out
-
-    def otworz_kreator_zbiorczy(self):
-        tabele = self.wszystkie_tabele()
-        if not tabele:
-            QMessageBox.information(self, APP, "W protokole nie ma jeszcze żadnych tabel pomiarowych."); return
-        dlg = DialogGeneratorZbiorczy(self)
-        if not dlg.exec():
-            return
-        cfg = domyslne_ustawienia_gen()
-        nadpisz = dlg.rb_nadpisz.isChecked()
-        licznik = 0
-        for tab, _ in tabele:
-            typ = tab["typ"]
-            if typ.startswith("RI-") and not dlg.chk_ri.isChecked():
-                continue
-            if typ == "SWZ" and not dlg.chk_swz.isChecked():
-                continue
-            if typ == "OGL" and not dlg.chk_ogl.isChecked():
-                continue
-            if not (typ.startswith("RI-") or typ in ("SWZ", "OGL")) and not dlg.chk_inne.isChecked():
-                continue
-            for r in tab["wiersze"]:
-                if r["rodzaj"] == "P":
-                    generuj_wynik_wiersza(typ, tab["params"], r["dane"], nadpisz=nadpisz, cfg=cfg)
-                    licznik += 1
-        if licznik:
-            if self.stos.currentWidget() is self.p_tab and self.p_tab.w is not None:
-                self.p_tab.wypelnij()
-            self.zmieniono()
-            QMessageBox.information(self, APP, f"Wygenerowano wyniki dla {licznik} wierszy pomiarowych.")
-        else:
-            QMessageBox.information(self, APP, "Brak pasujących wierszy pomiarowych do uzupełnienia.")
-
-    def wypelnij_swz_zbiorczo(self):
-        tabele = [t for t, _ in self.wszystkie_tabele() if t["typ"] == "SWZ"]
-        if not tabele:
-            QMessageBox.information(self, APP, "W protokole nie ma żadnych tabel SWZ."); return
-        dlg = DialogWypelnijSWZ(self, domyslny_zakres="puste_protokol", pokaz_wszystkie_tabele=False)
-        if not dlg.exec():
-            return
-        nadpisz = (dlg.zakres() == "wszystkie_protokol")
-        cfg = domyslne_ustawienia_gen()
-        licznik = 0
-        for tab in tabele:
-            for r in tab["wiersze"]:
-                if r["rodzaj"] == "P":
-                    generuj_wynik_wiersza("SWZ", tab["params"], r["dane"], nadpisz=nadpisz, cfg=cfg)
-                    licznik += 1
-        if self.stos.currentWidget() is self.p_tab and self.p_tab.w is not None:
-            self.p_tab.wypelnij()
-        self.zmieniono()
-        QMessageBox.information(self, APP, f"Zaktualizowano pomiary SWZ ({licznik} wierszy).")
-
-    def ustaw_wszystkie_ogl_tak(self):
-        tabele = [t for t, _ in self.wszystkie_tabele() if t["typ"] == "OGL"]
-        if not tabele:
-            QMessageBox.information(self, APP, "W protokole nie ma żadnych tabel Oględzin (OGL)."); return
-        licznik = 0
-        for tab in tabele:
-            for r in tab["wiersze"]:
-                if r["rodzaj"] == "P":
-                    r["dane"]["wynik"] = "Tak"
-                    oblicz("OGL", tab["params"], r["dane"])
-                    licznik += 1
-        if self.stos.currentWidget() is self.p_tab and self.p_tab.w is not None:
-            self.p_tab.wypelnij()
-        self.zmieniono()
-        QMessageBox.information(self, APP, f"Ustawiono wynik „Tak” dla {licznik} punktów oględzin.")
-
-    def generuj_wszystkie_wyniki(self, nadpisz=False):
-        tabele = self.wszystkie_tabele()
-        if not tabele:
-            QMessageBox.information(self, APP, "W protokole nie ma jeszcze żadnych tabel pomiarowych."); return
-        if nadpisz and not pytaj(self, "Nadpisać istniejące wyniki pomiarowe we wszystkich tabelach protokołu?"):
-            return
-        licznik = 0
-        cfg = domyslne_ustawienia_gen()
-        for tab, _ in tabele:
-            for r in tab["wiersze"]:
-                if r["rodzaj"] == "P":
-                    generuj_wynik_wiersza(tab["typ"], tab["params"], r["dane"], nadpisz=nadpisz, cfg=cfg)
-                    licznik += 1
-        if licznik:
-            if self.stos.currentWidget() is self.p_tab and self.p_tab.w is not None:
-                self.p_tab.wypelnij()
-            self.zmieniono()
-            QMessageBox.information(self, APP, f"Wygenerowano wyniki dla {licznik} wierszy pomiarowych.")
-        else:
-            QMessageBox.information(self, APP, "W tabelach nie ma żadnych wierszy pomiarowych.")
 
     def _sciezka_do_wezla(self, cel, lista=None, sciezka=()):
         if lista is None:
