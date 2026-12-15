@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.52"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.53"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -6075,16 +6075,45 @@ def normy_z_szablonow(db):
     return wynik
 
 
+def pobierz_strone_pkn(url, timeout=12):
+    """Pobiera stronę katalogu PKN. Zwraca (tekst, None) albo (None, opis błędu).
+    Certyfikat sprawdzany jest przez system Windows (pakiet truststore – tak jak w przeglądarce), a gdy go nie ma,
+    przez zbiór certyfikatów certifi albo domyślny zbiór Pythona."""
+    import ssl
+    import urllib.error
+    hdr = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) ProtokolyPomiarow", "Accept-Language": "pl,en;q=0.5"}
+    konteksty = []
+    try:
+        import truststore
+        konteksty.append(truststore.SSLContext(ssl.PROTOCOL_TLS_CLIENT))
+    except Exception:
+        pass
+    try:
+        import certifi
+        konteksty.append(ssl.create_default_context(cafile=certifi.where()))
+    except Exception:
+        pass
+    konteksty.append(None)
+    ostatni = ""
+    for ctx in konteksty:
+        try:
+            req = urllib.request.Request(url, headers=hdr)
+            with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
+                return r.read().decode("utf-8", "replace"), None
+        except urllib.error.HTTPError as ex:
+            return None, f"serwer odpowiedział błędem {ex.code}"
+        except Exception as ex:
+            ostatni = str(getattr(ex, "reason", "") or ex)
+    return None, ostatni or "brak połączenia"
+
+
 def sprawdz_norme(nr, wydanie, timeout=12):
     """Szuka normy w katalogu PKN i zwraca (stan, opis). Stan: ok / nowsza / wycofana / brak / blad."""
     import urllib.parse
     url = "https://sklep.pkn.pl/catalogsearch/result/?q=" + urllib.parse.quote(nr)
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (ProtokolyPomiarow)"})
-        with urllib.request.urlopen(req, timeout=timeout) as r:
-            surowe = r.read().decode("utf-8", "replace")
-    except Exception as ex:
-        return "blad", f"nie udało się połączyć z katalogiem PKN ({type(ex).__name__})"
+    surowe, blad = pobierz_strone_pkn(url, timeout)
+    if surowe is None:
+        return "blad", f"nie udało się połączyć z katalogiem PKN: {blad}"
     tekst = html.unescape(re.sub(r"<[^>]+>", " ", surowe))
     tekst = re.sub(r"[\u2010\u2011\u2012\u2013]", "-", tekst)
     tekst = re.sub(r"\s+", " ", tekst)
@@ -6142,6 +6171,9 @@ class OknoAktualnosciNorm(QDialog):
 
     def sprawdz(self):
         normy = normy_z_szablonow(self.db)
+        if not normy:
+            QMessageBox.information(self, APP, "W szablonach nie ma norm do sprawdzenia.\n"
+                                    "Otwórz Szablony i kliknij „Przywróć wbudowane szablony” albo wpisz normy w swoim szablonie."); return
         pd = QProgressDialog("Sprawdzanie norm w katalogu PKN…", "Przerwij", 0, len(normy), self)
         pd.setWindowModality(Qt.WindowModal); pd.setMinimumDuration(0)
         wyniki = []
