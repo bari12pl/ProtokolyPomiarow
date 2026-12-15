@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.50"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.52"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -1857,6 +1857,8 @@ class OknoKartoteki(QDialog):
         gora.addWidget(btn("Dodaj", self.dodaj, QStyle.SP_FileIcon))
         gora.addWidget(btn("Edytuj", self.edytuj, QStyle.SP_FileDialogDetailedView))
         gora.addWidget(btn("Usuń", self.usun, QStyle.SP_TrashIcon))
+        if self.tab == "szablony":
+            gora.addWidget(btn("Przywróć wbudowane szablony", self.przywroc, QStyle.SP_BrowserReload))
         gora.addStretch()
         self.sz = QLineEdit(); self.sz.setPlaceholderText("Szukaj…"); self.sz.textChanged.connect(self.filtr)
         gora.addWidget(self.sz)
@@ -1912,6 +1914,23 @@ class OknoKartoteki(QDialog):
             w = d.wynik()
             self.db.x(f"UPDATE {self.tab} SET {','.join(k + '=?' for k in w)} WHERE id=?", list(w.values()) + [i])
             self.odswiez()
+
+    def przywroc(self):
+        """Dodaje z powrotem wbudowane akty, normy i opisy badań (te, których brakuje). Twoich szablonów nie rusza."""
+        import hashlib
+        tresc = szablon_ogolny()
+        r = self.db.q1("SELECT id FROM szablony WHERE tytul=?", (TYTUL_OGOLNY,))
+        if r:
+            if not pytaj(self, f"Szablon „{TYTUL_OGOLNY}” już jest. Podmienić jego treść na wbudowaną (aktualną)?"):
+                return
+            self.db.x("UPDATE szablony SET tresc=?, typy=?, domyslny=1 WHERE id=?", (tresc, "Ogólne (wszystkie pomiary)", r["id"]))
+        else:
+            self.db.x("INSERT INTO szablony(tytul,tresc,typy,domyslny) VALUES(?,?,?,1)", (TYTUL_OGOLNY, tresc, "Ogólne (wszystkie pomiary)"))
+        self.db.x("INSERT OR REPLACE INTO meta VALUES(?,?)",
+                  ("szablon_" + TYTUL_OGOLNY, hashlib.sha1(tresc.strip().encode("utf-8")).hexdigest()))
+        self.odswiez()
+        QMessageBox.information(self, APP, f"Przywrócono szablon „{TYTUL_OGOLNY}” (akty prawne, normy i opisy badań).\n"
+                                "Nowe protokoły dostaną go automatycznie. W gotowym protokole: Dokumenty dodatkowe → Dodaj z szablonu…")
 
     def usun(self):
         i = self.akt_id()
@@ -2907,7 +2926,12 @@ class PanelTabeli(QWidget):
             lp += 1
             oblicz(self.w["typ"], self.w["params"], r["dane"])
             nie = r["dane"].get("ocena") in OCENY_NEGATYWNE
-            it = QTableWidgetItem(str(lp)); it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable); self.t.setItem(i, 0, it)
+            # ocena pozytywna, ale jest uwaga – cały wiersz na jasnopomarańczowo (jak w „Uwagi z pomiarów”)
+            z_uwaga = not nie and bool((r["dane"].get("uw") or "").strip())
+            it = QTableWidgetItem(str(lp)); it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+            if z_uwaga:
+                it.setBackground(QColor(TLO_UWAGI))
+            self.t.setItem(i, 0, it)
             for j, (k, h, rodz) in enumerate(kol, 1):
                 v = r["dane"].get(k)
                 x = QTableWidgetItem(fmt(v) if isinstance(v, (int, float)) else ("" if v is None else str(v)))
@@ -2919,6 +2943,10 @@ class PanelTabeli(QWidget):
                     x.setTextAlignment(Qt.AlignCenter)
                 if nie:
                     x.setForeground(QBrush(QColor("#C00000")))
+                elif z_uwaga:
+                    x.setBackground(QColor(TLO_UWAGI))
+                    if k == "uw":
+                        x.setToolTip(r["dane"].get("uw"))
                 self.t.setItem(i, j, x)
         self.blok = False
 
@@ -3541,6 +3569,7 @@ NAGLOWEK_USTEREK = "Pomiary z oceną negatywną:"
 NAGLOWEK_UWAG = "Wyniki wymagające uwagi:"
 KOLOR_NEG = "#C00000"      # ocena negatywna
 KOLOR_UWAGI = "#C65911"    # ocena pozytywna, ale z uwagą
+TLO_UWAGI = "#FCE4D6"      # tło wiersza w tabeli: ocena „Tak”, ale jest uwaga
 
 
 def powod_oceny(typ, params, d):
