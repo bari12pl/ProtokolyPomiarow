@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.42"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.45"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -802,16 +802,6 @@ TYPY = {
         kol=[("nazwa", "Co sprawdzono", "obw"), ("wynik", "Wynik", "l:Tak|Nie"), ("ocena", "Ocena", "oc"), ("uw", "Uwagi", "t")],
         legenda="Ocena – „Tak” oznacza wynik pozytywny oględzin."),
 }
-KOLEJNOSC_TYPOW = ["SWZ", "RI-TNS", "RI-TNC", "RI-TT", "RCD", "POCHR", "UZIOM", "ODGR", "OGL"]
-MENU_POMIAROW = [
-    (None, ["OGL"]),
-    ("Badanie skuteczności ochrony przeciwporażeniowej", ["SWZ"]),
-    (None, ["RCD"]),
-    ("Badanie stanu rezystancji izolacji", ["RI-TNS", "RI-TNC", "RI-TT"]),
-    ("Badanie uziemień", ["UZIOM", "ODGR"]),
-    (None, ["POCHR"]),
-]
-
 OPCJE_OCENY = ["Tak", "Nie", "Pozytywna", "Negatywna", "Nie dotyczy", "Brak wymogu", "Uwagi"]
 OCENY_RECZNE = set(OPCJE_OCENY)
 OCENY_NEGATYWNE = {"Nie", "Negatywna", "Uwagi"}
@@ -823,9 +813,375 @@ def _ustaw_ocene_auto(d, auto_val):
     d["ocena"] = auto_val
 
 
+# ============================================================ DODATKOWE RODZAJE POMIARÓW
+# Kolumny: (klucz, nagłówek, rodzaj) – t=tekst, n=liczba, obw=nazwa (wybór z listy), zab/rcd=zabezpieczenie,
+# l:a|b=lista, c=wyliczana, oc=ocena. "licz" – funkcja wyliczająca i oceniająca wiersz (zwraca "Tak"/"Nie"/"").
+def _n(d, k):
+    return num(d.get(k))
+
+
+def _wynik_listy(d, k, dobre):
+    v = d.get(k) or ""
+    return "" if not v else ("Tak" if v in dobre else "Nie")
+
+
+def _r_le(d, k, kd):
+    a, b = _n(d, k), _n(d, kd)
+    return "" if a is None or b is None else ("Tak" if a <= b else "Nie")
+
+
+def _r_ge(d, k, kw):
+    a, b = _n(d, k), _n(d, kw)
+    return "" if a is None or b is None else ("Tak" if a >= b else "Nie")
+
+
+def _wszystkie(*oceny):
+    o = [x for x in oceny if x]
+    return "" if not o else ("Nie" if "Nie" in o else "Tak")
+
+
+def _min_pom_ge(d, klucze, kw):
+    v = [_n(d, k) for k in klucze if _n(d, k) is not None]
+    w = _n(d, kw)
+    return "" if not v or w is None else ("Tak" if min(v) >= w else "Nie")
+
+
+def _licz_swzl(p, d):
+    un, zl = num(p.get("Un")) or 230, _n(d, "Zl")
+    d["Ik"] = round(un / zl, 1) if zl else None
+    ia = _n(d, "Ia")
+    return "" if d["Ik"] is None or ia is None else ("Tak" if d["Ik"] >= ia else "Nie")
+
+
+def _licz_odbrcd(p, d):
+    ul, i = num(p.get("UL")) or 50, _n(d, "In")
+    d["RAd"] = round(ul / (i / 1000.0), 1) if i else None
+    a = "" if _n(d, "UB") is None else ("Tak" if _n(d, "UB") <= ul else "Nie")
+    b = "" if _n(d, "RA") is None or d["RAd"] is None else ("Tak" if _n(d, "RA") <= d["RAd"] else "Nie")
+    return _wszystkie(a, b)
+
+
+def _licz_ro(p, d):
+    a, r = _n(d, "a"), _n(d, "R")
+    d["ro"] = round(2 * 3.14159265 * a * r, 1) if a is not None and r is not None else None
+    return None
+
+
+def _licz_osw(p, d):
+    e, emin = _n(d, "Esr"), _n(d, "Emin")
+    d["Uo"] = round(emin / e, 2) if e and emin is not None else None
+    a = _r_ge(d, "Esr", "Ew")
+    b = "" if d["Uo"] is None or _n(d, "Uow") is None else ("Tak" if d["Uo"] >= _n(d, "Uow") else "Nie")
+    return _wszystkie(a, b)
+
+
+def _licz_oswe(p, d):
+    emin, emax = _n(d, "Emin"), _n(d, "Emax")
+    d["st"] = round(emax / emin, 1) if emin and emax is not None else None
+    a = _r_ge(d, "Emin", "Ew")
+    b = "" if d["st"] is None else ("Tak" if d["st"] <= 40 else "Nie")
+    return _wszystkie(a, b)
+
+
+def _licz_oswl(p, d):
+    return _wszystkie(_r_ge(d, "L", "Lw"), _r_ge(d, "Uo", "Uow"))
+
+
+def _licz_pat(p, d):
+    kl = d.get("kl") or "I"
+    riso, rpe, ip = _n(d, "Riso"), _n(d, "Rpe"), _n(d, "Iu")
+    a = "" if riso is None else ("Tak" if riso >= (2.0 if kl == "II" else 1.0) else "Nie")
+    b = "" if rpe is None or kl != "I" else ("Tak" if rpe <= 0.3 else "Nie")
+    c = "" if ip is None else ("Tak" if ip <= (0.5 if kl == "II" else 3.5) else "Nie")
+    return _wszystkie(a, b, c, _wynik_listy(d, "ogl", ("Tak",)))
+
+
+def _licz_enarz(p, d):
+    return _wszystkie(_r_ge(d, "Riso", "Risow"), _r_le(d, "Rpe", "Rped"), _wynik_listy(d, "ogl", ("Tak",)))
+
+
+def _licz_pv(p, d):
+    a = _min_pom_ge(d, ["Risop", "Risom"], "Risow")
+    return _wszystkie(a, _wynik_listy(d, "pol", ("Prawidłowa",)))
+
+
+def _licz_kable(p, d):
+    return _min_pom_ge(d, [k for k in RI_PARY], "Rw")
+
+
+def _licz_riurz(p, d):
+    return _min_pom_ge(d, ["RUV", "RVW", "RWU", "RUPE", "RVPE", "RWPE"], "Rw")
+
+
+def _licz_kablester(p, d):
+    return _min_pom_ge(d, ["Rzz", "Rze"], "Rw")
+
+
+def _licz_pnk(p, d):
+    return _wynik_listy(d, "wyn", ("Pozytywny",))
+
+
+def _licz_wyl(p, d):
+    return _r_le(d, "t", "td")
+
+
+def _licz_uk(p, d):
+    return _r_le(d, "U", "Ud")
+
+
+def _licz_r(p, d):
+    return _r_le(d, "R", "Rd")
+
+
+def _licz_podl(p, d):
+    r = _n(d, "R")
+    if r is None:
+        return ""
+    lo, hi = _n(d, "Rmin"), _n(d, "Rmax")
+    if lo is None and hi is None:
+        return ""
+    return "Tak" if (lo is None or r >= lo) and (hi is None or r <= hi) else "Nie"
+
+
+def _licz_ppe(p, d):
+    return _wszystkie(_r_le(d, "I", "Id"), _wynik_listy(d, "ogl", ("Tak",)))
+
+
+def _licz_lan(p, d):
+    return _wszystkie(_wynik_listy(d, "mapa", ("OK",)), _wynik_listy(d, "test", ("Pass",)))
+
+
+def _licz_jpg(p, d):
+    t, t0 = _n(d, "Tmax"), _n(d, "Tref")
+    d["dT"] = round(t - t0, 1) if t is not None and t0 is not None else None
+    return "" if d["dT"] is None or _n(d, "dTd") is None else ("Tak" if d["dT"] <= _n(d, "dTd") else "Nie")
+
+
+def _licz_bkr(p, d):
+    c, cn = _n(d, "C"), _n(d, "Cn")
+    d["odch"] = round((c - cn) / cn * 100, 1) if c is not None and cn else None
+    od = _n(d, "odchd")
+    return "" if d["odch"] is None or od is None else ("Tak" if abs(d["odch"]) <= od else "Nie")
+
+
+def _licz_spd(p, d):
+    return _wynik_listy(d, "stan", ("Sprawny",))
+
+
+def _licz_elv(p, d):
+    return _wszystkie(_r_le(d, "U", "Ud"), _r_ge(d, "Riso", "Risow"))
+
+
+def _licz_iso(p, d):
+    return _wszystkie(_r_ge(d, "Riso", "Risow"), _wynik_listy(d, "obud", ("Bez uszkodzeń",)))
+
+
+def _licz_wynik(p, d):
+    return _wynik_listy(d, "wynik", ("Tak", "Pozytywny", "Sprawny"))
+
+
+RI_PARY = ["RL1-L2", "RL2-L3", "RL3-L1", "RL1-PE", "RL2-PE", "RL3-PE", "RL1-N", "RL2-N", "RL3-N", "RN-PE"]
+OC = ("ocena", "Ocena", "oc")
+UW = ("uw", "Uwagi", "t")
+UP = ("Up", "Uprób [V]", ["250", "500", "1000", "2500", "5000"], "500")
+
+TYPY_DODATKOWE = {
+    "SWZL": dict(tytul="Badanie impedancji linii", params=[("Un", "Un [V]", ["230", "400"], "400")],
+                 kol=[("nazwa", "Nazwa obwodu", "obw"), ("typ", "Typ zabezp.", "zab"), ("In", "In [A]", "n"), ("Ia", "Ia [A]", "n"),
+                      ("Zl", "Zl [Ω]", "n"), ("Ik", "Ik [A]", "c"), OC, UW], licz=_licz_swzl,
+                 legenda="Zl – zmierzona impedancja linii, Ik = Un / Zl – spodziewany prąd zwarciowy, Ia – prąd zadziałania zabezpieczenia. "
+                         "Ocena pozytywna, jeżeli Ik ≥ Ia."),
+    "ODBRCD": dict(tytul="Badanie urządzeń chronionych wyłącznikami różnicowoprądowymi",
+                   params=[("ukl", "Układ sieci", ["TT", "TNS", "TNCS"], "TT"), ("UL", "UL [V]", ["50", "25"], "50")],
+                   kol=[("nazwa", "Nazwa obwodu / urządzenia", "obw"), ("typ", "Typ wyłącznika", "rcd"), ("In", "IΔn [mA]", "n"),
+                        ("UB", "UB [V]", "n"), ("RA", "RA [Ω]", "n"), ("RAd", "RA dop. [Ω]", "c"), OC, UW], licz=_licz_odbrcd,
+                   legenda="IΔn – znamionowy prąd różnicowy, UB – zmierzone napięcie dotykowe przy IΔn, RA – rezystancja uziemienia części "
+                           "przewodzących dostępnych, RA dop. = UL / IΔn. Ocena pozytywna, jeżeli UB ≤ UL i RA ≤ RA dop."),
+    "RI-ZWAR": dict(tytul="Badanie stanu rezystancji izolacji (przewody czynne zwarte)",
+                    params=[("ukl", "Układ sieci", ["TNS", "TNC", "TNCS", "TT", "IT"], "TNS"), ("T", "T [°C]", None, "20"), UP],
+                    kol=[("nazwa", "Nazwa obwodu", "obw"), ("Riso", "R L+N–PE [MΩ]", "n"), ("Rw", "Rw [MΩ]", "c"), OC, UW],
+                    legenda="R L+N–PE – rezystancja izolacji między połączonymi przewodami czynnymi a przewodem ochronnym, "
+                            "Rw – wymagana rezystancja izolacji. Ocena pozytywna, jeżeli R ≥ Rw."),
+    "KABLE": dict(tytul="Badanie linii kablowych", params=[("T", "T [°C]", None, "20"), UP], filtruj_puste=True, kopiuj=["Rw"],
+                  kol=[("nazwa", "Nazwa linii", "obw"), ("kabel", "Typ kabla", "t"), ("dl", "Długość [m]", "t")] +
+                      [(k, k + " [MΩ]", "n") for k in RI_PARY] + [("Rw", "Rw [MΩ]", "n"), OC, UW], licz=_licz_kable,
+                  legenda="RL1-L2 … RN-PE – zmierzone rezystancje izolacji między żyłami, Rw – wymagana rezystancja izolacji linii. "
+                          "Ocena pozytywna, jeżeli wszystkie zmierzone wartości są ≥ Rw."),
+    "KABLESTER": dict(tytul="Badanie kabli sterowniczych", params=[("T", "T [°C]", None, "20"), UP], kopiuj=["Rw"],
+                      kol=[("nazwa", "Nazwa kabla", "obw"), ("kabel", "Typ kabla", "t"), ("zyly", "Liczba żył", "t"),
+                           ("Rzz", "R żyła–żyła min. [MΩ]", "n"), ("Rze", "R żyła–ekran/PE min. [MΩ]", "n"), ("Rw", "Rw [MΩ]", "n"), OC, UW],
+                      licz=_licz_kablester,
+                      legenda="Najmniejsze zmierzone rezystancje izolacji między żyłami oraz między żyłami a ekranem/PE, Rw – wymagana wartość. "
+                              "Ocena pozytywna, jeżeli obie wartości są ≥ Rw."),
+    "PNK": dict(tytul="Próba napięciowa kabla", params=[("Unp", "Napięcie próby [kV]", None, ""), ("tp", "Czas próby [min]", None, "")],
+                kol=[("nazwa", "Nazwa linii", "obw"), ("kabel", "Typ kabla", "t"), ("I1", "Iupł L1 [mA]", "n"), ("I2", "Iupł L2 [mA]", "n"),
+                     ("I3", "Iupł L3 [mA]", "n"), ("wyn", "Wynik próby", "l:Pozytywny|Negatywny"), OC, UW], licz=_licz_pnk,
+                legenda="Iupł – prąd upływu podczas próby napięciowej. Ocena pozytywna, jeżeli izolacja wytrzymała próbę bez przeskoku i przebicia."),
+    "RIURZ": dict(tytul="Badanie stanu rezystancji izolacji urządzeń elektroenergetycznych", params=[("T", "T [°C]", None, "20"), UP],
+                  kopiuj=["Rw"],
+                  kol=[("nazwa", "Nazwa urządzenia", "obw"), ("urz", "Typ / moc", "t"), ("RUV", "R U–V [MΩ]", "n"), ("RVW", "R V–W [MΩ]", "n"),
+                       ("RWU", "R W–U [MΩ]", "n"), ("RUPE", "R U–PE [MΩ]", "n"), ("RVPE", "R V–PE [MΩ]", "n"), ("RWPE", "R W–PE [MΩ]", "n"),
+                       ("Rw", "Rw [MΩ]", "n"), OC, UW], licz=_licz_riurz, filtruj_puste=True,
+                  legenda="R U–V … R W–PE – rezystancje izolacji uzwojeń względem siebie i względem obudowy (PE), Rw – wymagana wartość. "
+                          "Ocena pozytywna, jeżeli wszystkie wartości są ≥ Rw."),
+    "Ro": dict(tytul="Badanie rezystywności gruntu", params=[("met", "Metoda", ["Wennera"], "Wennera"),
+                                                              ("pog", "Pogoda", ["Słonecznie", "Pochmurno", "Po opadach", "Mróz"], "Słonecznie")],
+               kol=[("nazwa", "Miejsce pomiaru", "obw"), ("a", "Rozstaw a [m]", "n"), ("R", "R [Ω]", "n"), ("ro", "ρ [Ωm]", "c"), UW],
+               licz=_licz_ro, legenda="a – odległość między elektrodami, R – zmierzona rezystancja, ρ = 2·π·a·R – rezystywność gruntu (metoda Wennera)."),
+    "OSW": dict(tytul="Badanie natężenia oświetlenia", params=[], kopiuj=["Ew", "Uow"],
+                kol=[("nazwa", "Pomieszczenie / strefa", "obw"), ("zad", "Rodzaj zadania", "t"), ("Ew", "Em wym. [lx]", "n"),
+                     ("Esr", "Eśr [lx]", "n"), ("Emin", "Emin [lx]", "n"), ("Uo", "Uo [-]", "c"), ("Uow", "Uo wym. [-]", "n"), OC, UW],
+                licz=_licz_osw, legenda="Em wym. – wymagane eksploatacyjne natężenie oświetlenia (PN-EN 12464-1), Eśr – zmierzone średnie natężenie, "
+                                       "Emin – najmniejsze zmierzone, Uo = Emin / Eśr – równomierność. Ocena pozytywna, jeżeli Eśr ≥ Em wym. i Uo ≥ Uo wym."),
+    "OSWE": dict(tytul="Badanie natężenia oświetlenia dróg ewakuacyjnych", params=[], kopiuj=["Ew"],
+                 kol=[("nazwa", "Droga ewakuacyjna", "obw"), ("Emin", "Emin na osi [lx]", "n"), ("Emax", "Emax [lx]", "n"),
+                      ("st", "Emax/Emin [-]", "c"), ("Ew", "Emin wym. [lx]", "n"), OC, UW], licz=_licz_oswe,
+                 legenda="Emin – najmniejsze natężenie na osi drogi ewakuacyjnej, Emin wym. – wartość wymagana (PN-EN 1838: 1 lx), "
+                         "Emax/Emin – równomierność (nie więcej niż 40). Ocena pozytywna, jeżeli oba warunki są spełnione."),
+    "OSWL": dict(tytul="Badanie luminancji dróg", params=[], kopiuj=["Lw", "Uow"],
+                 kol=[("nazwa", "Odcinek drogi", "obw"), ("L", "Lśr [cd/m²]", "n"), ("Lw", "L wym. [cd/m²]", "n"), ("Uo", "Uo [-]", "n"),
+                      ("Uow", "Uo wym. [-]", "n"), OC, UW], licz=_licz_oswl,
+                 legenda="Lśr – zmierzona średnia luminancja, Uo – równomierność ogólna. Ocena pozytywna, jeżeli wartości są nie mniejsze od wymaganych."),
+    "OSWT": dict(tytul="Badanie czasu działania lamp oświetlenia awaryjnego", params=[], kopiuj=["tw"],
+                 kol=[("nazwa", "Oprawa / miejsce", "obw"), ("opr", "Typ oprawy", "t"), ("tw", "t wym. [min]", "n"), ("t", "t zmierzony [min]", "n"), OC, UW],
+                 licz=lambda p, d: _r_ge(d, "t", "tw"),
+                 legenda="t – zmierzony czas świecenia oprawy przy zasilaniu awaryjnym, t wym. – czas wymagany (najczęściej 60 min). Ocena pozytywna, jeżeli t ≥ t wym."),
+    "PAT": dict(tytul="Badanie urządzeń przenośnych", params=[],
+                kol=[("nazwa", "Urządzenie", "obw"), ("nr", "Nr ewid.", "t"), ("kl", "Klasa ochr.", "l:I|II|III"), ("ogl", "Oględziny", "l:Tak|Nie"),
+                     ("Rpe", "Rpe [Ω]", "n"), ("Riso", "Riso [MΩ]", "n"), ("Iu", "Iupł [mA]", "n"), OC, UW], licz=_licz_pat,
+                legenda="Rpe – rezystancja przewodu ochronnego (klasa I: ≤ 0,3 Ω), Riso – rezystancja izolacji (klasa I: ≥ 1 MΩ, klasa II: ≥ 2 MΩ), "
+                        "Iupł – prąd upływu (klasa I: ≤ 3,5 mA, klasa II: ≤ 0,5 mA). Ocena pozytywna, jeżeli oględziny i wszystkie pomiary są pozytywne."),
+    "ENARZ": dict(tytul="Badanie narzędzi ręcznych o napędzie elektrycznym", params=[], kopiuj=["Risow", "Rped"],
+                  kol=[("nazwa", "Narzędzie", "obw"), ("nr", "Nr ewid.", "t"), ("kl", "Klasa ochr.", "l:I|II|III"), ("ogl", "Oględziny", "l:Tak|Nie"),
+                       ("Riso", "Riso [MΩ]", "n"), ("Risow", "Riso wym. [MΩ]", "n"), ("Rpe", "Rpe [Ω]", "n"), ("Rped", "Rpe dop. [Ω]", "n"), OC, UW],
+                  licz=_licz_enarz,
+                  legenda="Badanie według PN-88/E-08400-10. Riso – rezystancja izolacji, Rpe – rezystancja przewodu ochronnego, wartości wymagane "
+                          "wpisane w tabeli. Ocena pozytywna, jeżeli oględziny i pomiary spełniają wymagania."),
+    "SPAW": dict(tytul="Badanie spawarek elektrycznych", params=[],
+                 kol=[("nazwa", "Spawarka", "obw"), ("nr", "Nr ewid.", "t"), ("ogl", "Oględziny", "l:Tak|Nie"), ("Rwe", "Riso wej.–obud. [MΩ]", "n"),
+                      ("Rwy", "Riso wyj.–obud. [MΩ]", "n"), ("Rww", "Riso wej.–wyj. [MΩ]", "n"), ("Rpe", "Rpe [Ω]", "n"), ("U0", "U0 bieg jałowy [V]", "n"), OC, UW],
+                 legenda="Riso – rezystancje izolacji obwodów spawarki, Rpe – rezystancja przewodu ochronnego, U0 – napięcie biegu jałowego. Ocenę wybiera wykonujący pomiar."),
+    "PV": dict(tytul="Badanie instalacji fotowoltaicznych", params=[UP], kopiuj=["Risow"],
+               kol=[("nazwa", "Łańcuch / falownik", "obw"), ("mod", "Liczba modułów", "t"), ("pol", "Polaryzacja", "l:Prawidłowa|Błędna"),
+                    ("Uoc", "Uoc [V]", "n"), ("Isc", "Isc [A]", "n"), ("Risop", "Riso + [MΩ]", "n"), ("Risom", "Riso − [MΩ]", "n"),
+                    ("Risow", "Riso wym. [MΩ]", "n"), OC, UW], licz=_licz_pv,
+               legenda="Badanie według PN-EN 62446-1. Uoc – napięcie obwodu otwartego, Isc – prąd zwarcia łańcucha, Riso + / Riso − – rezystancja izolacji "
+                       "biegunów względem ziemi. Ocena pozytywna, jeżeli polaryzacja jest prawidłowa, a Riso ≥ Riso wym."),
+    "TR": dict(tytul="Badanie transformatorów", params=[("T", "T [°C]", None, "20"), UP],
+               kol=[("nazwa", "Transformator", "obw"), ("dane", "Moc / napięcia", "t"), ("Rgd", "Riso GN–DN [MΩ]", "n"), ("Rgm", "Riso GN–masa [MΩ]", "n"),
+                    ("Rdm", "Riso DN–masa [MΩ]", "n"), ("prz", "Przekładnia", "t"), OC, UW],
+               legenda="Riso – rezystancje izolacji między uzwojeniami górnego (GN) i dolnego (DN) napięcia oraz względem masy. Ocenę wybiera wykonujący pomiar."),
+    "USZK": dict(tytul="Ochrona przy uszkodzeniu", params=[],
+                 kol=[("nazwa", "Obwód / urządzenie", "obw"), ("srod", "Środek ochrony", "l:Samoczynne wyłączenie|Izolacja podwójna|Separacja|SELV/PELV|Inny"),
+                      ("wyn", "Wynik sprawdzenia", "t"), OC, UW],
+                 legenda="Sprawdzenie zastosowanego środka ochrony przy uszkodzeniu (PN-HD 60364-4-41). Ocenę wybiera wykonujący pomiar."),
+    "DOK": dict(tytul="Dokument tekstowy", params=[], kol=[("nazwa", "Treść", "t")], legenda=""),
+    "SPR": dict(tytul="Sprawdzenie instalacji elektrycznej", params=[],
+                kol=[("nazwa", "Co sprawdzono", "obw"), ("wynik", "Wynik", "l:Tak|Nie|Nie dotyczy"), OC, UW],
+                licz=lambda p, d: "" if not d.get("wynik") else ("Nie dotyczy" if d["wynik"] == "Nie dotyczy" else _wynik_listy(d, "wynik", ("Tak",))),
+                legenda="Ocena „Tak” oznacza wynik pozytywny sprawdzenia."),
+    "STYCZ": dict(tytul="Badanie styczników i przekaźników", params=[],
+                  kol=[("nazwa", "Aparat", "obw"), ("typ_a", "Typ", "t"), ("Uc", "U cewki [V]", "t"), ("Uz", "U zadziałania [V]", "n"),
+                       ("Uo", "U odpadania [V]", "n"), ("wynik", "Działanie", "l:Tak|Nie"), OC, UW], licz=_licz_wynik,
+                  legenda="Uz – napięcie zadziałania, Uo – napięcie odpadania. Ocena pozytywna, jeżeli aparat działa prawidłowo."),
+    "WYL": dict(tytul="Badanie wyłączników", params=[], kopiuj=["td"],
+                kol=[("nazwa", "Wyłącznik", "obw"), ("typ", "Typ", "zab"), ("In", "In [A]", "n"), ("Ip", "I próby [A]", "n"),
+                     ("t", "t zadziałania [s]", "n"), ("td", "t dop. [s]", "n"), OC, UW], licz=_licz_wyl,
+                legenda="Ip – prąd próby, t – zmierzony czas zadziałania, t dop. – czas dopuszczalny z charakterystyki. Ocena pozytywna, jeżeli t ≤ t dop."),
+    "RLO": dict(tytul="Badanie ciągłości przewodu i pomiar małych rezystancji", params=[], kopiuj=["Rd"],
+                kol=[("nazwa", "Przewód / połączenie", "obw"), ("R", "R [Ω]", "n"), ("Rd", "R dop. [Ω]", "n"), OC, UW], licz=_licz_r,
+                legenda="R – zmierzona rezystancja (PN-EN 61557-4), R dop. – wartość dopuszczalna. Ocena pozytywna, jeżeli R ≤ R dop."),
+    "PODL": dict(tytul="Badanie elektrostatyczne podłóg i ścian", params=[UP], kopiuj=["Rmin", "Rmax"],
+                 kol=[("nazwa", "Miejsce pomiaru", "obw"), ("R", "R [kΩ]", "n"), ("Rmin", "R wym. min [kΩ]", "n"), ("Rmax", "R wym. max [kΩ]", "n"), OC, UW],
+                 licz=_licz_podl,
+                 legenda="R – zmierzona rezystancja podłogi lub ściany. Ocena pozytywna, jeżeli R mieści się w wymaganym przedziale "
+                         "(np. stanowisko nieprzewodzące: ≥ 50 kΩ przy napięciu do 500 V, ≥ 100 kΩ powyżej 500 V)."),
+    "U-KROK": dict(tytul="Badanie napięcia rażenia krokowego", params=[], kopiuj=["Ud"],
+                   kol=[("nazwa", "Miejsce pomiaru", "obw"), ("U", "Uk [V]", "n"), ("Ud", "Uk dop. [V]", "n"), OC, UW], licz=_licz_uk,
+                   legenda="Uk – zmierzone (przeliczone) napięcie rażenia krokowego, Uk dop. – wartość dopuszczalna. Ocena pozytywna, jeżeli Uk ≤ Uk dop."),
+    "U-DOT": dict(tytul="Badanie napięcia rażenia dotykowego", params=[], kopiuj=["Ud"],
+                  kol=[("nazwa", "Miejsce pomiaru", "obw"), ("U", "Ud [V]", "n"), ("Ud", "Ud dop. [V]", "n"), OC, UW], licz=_licz_uk,
+                  legenda="Ud – zmierzone (przeliczone) napięcie rażenia dotykowego, Ud dop. – wartość dopuszczalna. Ocena pozytywna, jeżeli Ud ≤ Ud dop."),
+    "RWEZY": dict(tytul="Badanie rezystancji węży nalewczych", params=[], kopiuj=["Rd"],
+                  kol=[("nazwa", "Wąż", "obw"), ("dl", "Długość [m]", "t"), ("R", "R [Ω]", "n"), ("Rd", "R dop. [Ω]", "n"), OC, UW], licz=_licz_r,
+                  legenda="R – zmierzona rezystancja węża między końcówkami, R dop. – wartość dopuszczalna. Ocena pozytywna, jeżeli R ≤ R dop."),
+    "PPE": dict(tytul="Badanie sprzętu ochronnego", params=[], kopiuj=["Id"],
+                kol=[("nazwa", "Sprzęt", "obw"), ("nr", "Nr", "t"), ("ogl", "Oględziny", "l:Tak|Nie"), ("Up", "U próby [kV]", "n"),
+                     ("I", "I upływu [mA]", "n"), ("Id", "I dop. [mA]", "n"), ("nast", "Następne badanie", "t"), OC, UW], licz=_licz_ppe,
+                legenda="Próba napięciowa sprzętu ochronnego (rękawice, obuwie, drążki itp.). Ocena pozytywna, jeżeli oględziny są pozytywne, "
+                        "a prąd upływu nie przekracza wartości dopuszczalnej."),
+    "AKU": dict(tytul="Badanie akumulatorów", params=[],
+                kol=[("nazwa", "Bateria / ogniwo", "obw"), ("Un", "U znam. [V]", "n"), ("U", "U zmierzone [V]", "n"), ("Rw", "R wewn. [mΩ]", "n"),
+                     ("gest", "Gęstość elektrolitu", "t"), OC, UW],
+                legenda="U – zmierzone napięcie, R wewn. – rezystancja wewnętrzna. Ocenę wybiera wykonujący pomiar."),
+    "LAN": dict(tytul="Badanie instalacji strukturalnych LAN", params=[("kat", "Kategoria", ["5e", "6", "6A", "7", "7A"], "6")],
+                kol=[("nazwa", "Gniazdo / port", "obw"), ("dl", "Długość [m]", "n"), ("mapa", "Mapa połączeń", "l:OK|Błąd"),
+                     ("test", "Wynik testu", "l:Pass|Fail"), OC, UW], licz=_licz_lan,
+                legenda="Mapa połączeń – poprawność połączenia par, Wynik testu – wynik testera okablowania dla wybranej kategorii. Ocena pozytywna, jeżeli oba wyniki są pozytywne."),
+    "JPG": dict(tytul="Wyniki badania termowizyjnego", params=[], kopiuj=["dTd"],
+                kol=[("nazwa", "Element", "obw"), ("Tmax", "T max [°C]", "n"), ("Tref", "T odniesienia [°C]", "n"), ("dT", "ΔT [K]", "c"),
+                     ("dTd", "ΔT dop. [K]", "n"), OC, UW], licz=_licz_jpg,
+                legenda="T max – najwyższa temperatura elementu, T odniesienia – temperatura elementu porównawczego, ΔT – przyrost temperatury. "
+                        "Ocena pozytywna, jeżeli ΔT ≤ ΔT dop."),
+    "BKR": dict(tytul="Badanie baterii kondensatorów", params=[], kopiuj=["odchd"],
+                kol=[("nazwa", "Kondensator / stopień", "obw"), ("Q", "Q [kvar]", "n"), ("Cn", "C znam. [µF]", "n"), ("C", "C zmierz. [µF]", "n"),
+                     ("odch", "Odchyłka [%]", "c"), ("odchd", "Odchyłka dop. [%]", "n"), OC, UW], licz=_licz_bkr,
+                legenda="C – zmierzona pojemność, odchyłka = (C − C znam.) / C znam. · 100%. Ocena pozytywna, jeżeli odchyłka mieści się w dopuszczalnej."),
+    "SPD": dict(tytul="Badanie ochronników przepięć", params=[],
+                kol=[("nazwa", "Miejsce zainstalowania", "obw"), ("typ_a", "Typ SPD", "t"), ("kl", "Typ (klasa)", "l:T1|T2|T3|T1+T2"),
+                     ("Uc", "Uc [V]", "t"), ("stan", "Stan / wskaźnik", "l:Sprawny|Uszkodzony"), OC, UW], licz=_licz_spd,
+                legenda="Sprawdzenie ochronników przepięć (PN-HD 60364-5-53). Ocena pozytywna, jeżeli ochronnik jest sprawny."),
+    "ELV": dict(tytul="Bardzo niskie napięcie", params=[], kopiuj=["Ud", "Risow"],
+                kol=[("nazwa", "Obwód", "obw"), ("rodz", "Rodzaj", "l:SELV|PELV|FELV"), ("U", "U [V]", "n"), ("Ud", "U dop. [V]", "n"),
+                     ("Riso", "Riso [MΩ]", "n"), ("Risow", "Riso wym. [MΩ]", "n"), OC, UW], licz=_licz_elv,
+                legenda="U – zmierzone napięcie obwodu, Riso – rezystancja izolacji (SELV/PELV: ≥ 0,5 MΩ przy 250 V). "
+                        "Ocena pozytywna, jeżeli U ≤ U dop. i Riso ≥ Riso wym."),
+    "ISO": dict(tytul="Izolacja ochronna", params=[UP], kopiuj=["Risow"],
+                kol=[("nazwa", "Urządzenie", "obw"), ("obud", "Obudowa", "l:Bez uszkodzeń|Uszkodzona"), ("Riso", "Riso [MΩ]", "n"),
+                     ("Risow", "Riso wym. [MΩ]", "n"), OC, UW], licz=_licz_iso,
+                legenda="Sprawdzenie izolacji podwójnej lub wzmocnionej. Ocena pozytywna, jeżeli obudowa jest bez uszkodzeń, a Riso ≥ Riso wym."),
+    "SEP": dict(tytul="Separacja elektryczna", params=[UP], kopiuj=["Ud", "Risow"],
+                kol=[("nazwa", "Obwód", "obw"), ("tr", "Źródło separacji", "t"), ("U", "U wtórne [V]", "n"), ("Ud", "U dop. [V]", "n"),
+                     ("Riso", "Riso [MΩ]", "n"), ("Risow", "Riso wym. [MΩ]", "n"), OC, UW], licz=_licz_elv,
+                legenda="Sprawdzenie separacji elektrycznej (PN-HD 60364-4-41): napięcie obwodu separowanego nie większe niż 500 V oraz rezystancja "
+                        "izolacji nie mniejsza od wymaganej. Ocena pozytywna, jeżeli oba warunki są spełnione."),
+}
+for _k, _v in TYPY_DODATKOWE.items():
+    _v.setdefault("skrot", "RI-PODL" if _k == "PODL" else _k)
+    TYPY[_k] = _v
+
+KOLEJNOSC_TYPOW = ["OGL", "SWZ", "SWZL", "ODBRCD", "RCD", "RI-TNS", "RI-TNC", "RI-TT", "RI-ZWAR", "KABLE", "KABLESTER", "PNK", "RIURZ",
+                   "UZIOM", "ODGR", "Ro", "OSW", "OSWE", "OSWL", "OSWT", "PAT", "ENARZ", "SPAW", "PV", "TR", "POCHR", "USZK", "DOK",
+                   "SPR", "STYCZ", "WYL", "RLO", "PODL", "U-KROK", "U-DOT", "RWEZY", "PPE", "AKU", "LAN", "JPG", "BKR", "SPD", "ELV", "ISO", "SEP"]
+MENU_POMIAROW = [
+    (None, ["OGL"]),
+    ("Badanie skuteczności ochrony przeciwporażeniowej", ["SWZ", "SWZL", "ODBRCD"]),
+    (None, ["RCD"]),
+    ("Badanie stanu rezystancji izolacji", ["RI-TNS", "RI-TNC", "RI-TT", "RI-ZWAR", "KABLE", "KABLESTER", "PNK", "RIURZ"]),
+    ("Badanie uziemień", ["UZIOM", "ODGR", "Ro"]),
+    ("Badanie natężenia oświetlenia", ["OSW", "OSWE", "OSWL", "OSWT"]),
+    ("Badanie urządzeń elektrycznych", ["PAT", "ENARZ", "SPAW"]),
+    (None, ["PV"]),
+    (None, ["TR"]),
+    (None, ["POCHR"]),
+    (None, ["USZK"]),
+    (None, ["DOK"]),
+    ("Więcej protokołów", ["SPR", "STYCZ", "WYL", "RLO", "PODL", "U-KROK", "U-DOT", "RWEZY", "PPE", "AKU", "LAN", "JPG", "BKR",
+                           "SPD", "ELV", "ISO", "SEP"]),
+]
+
+
 def oblicz(typ, params, d):
     """Uzupełnia pola wyliczane w słowniku d (wiersz pomiaru)."""
     p = params or {}
+    t_def = TYPY.get(typ, {})
+    if "licz" in t_def:
+        wynik = t_def["licz"](p, d)
+        if wynik is not None:
+            _ustaw_ocene_auto(d, wynik)
+        return d
+    if typ in TYPY_DODATKOWE and not typ.startswith("RI-"):
+        return d  # ocena wybierana ręcznie
     if typ == "SWZ":
         ia, u0, wk = num(d.get("Ia")), num(p.get("U0")), num(p.get("Wk")) or 1
         d["Zs"] = round(u0 / (ia * wk), 2) if ia and u0 else None
@@ -1118,6 +1474,9 @@ class OknoObwodow(QDialog):
             bb = QDialogButtonBox(QDialogButtonBox.Close); bb.rejected.connect(self.reject)
         h.addWidget(bb); lay.addLayout(h)
         self.odswiez()
+        if typ and typ != "GRUPA" and self.t.rowCount() == 0:
+            # brak nazw przypisanych do tego pomiaru – pokaż wszystkie, żeby było z czego wybrać
+            self.filtr.setCurrentIndex(self.filtr.findData("*"))
         self.sz.setFocus()
 
     def odswiez(self, *_):
@@ -2858,7 +3217,7 @@ class PanelTabeli(QWidget):
         if rodzaj == "P":
             prev = [r for r in self.w["wiersze"][: (i + 1 if i >= 0 else len(self.w["wiersze"]))] if r["rodzaj"] == "P"]
             if prev:
-                for k in ("typ", "In", "Ia", "ta", "rodz", "Rd", "Rw", "ciag"):
+                for k in ("typ", "In", "Ia", "ta", "rodz", "Rd", "Rw", "ciag") + tuple(TYPY[self.w["typ"]].get("kopiuj", [])):
                     if k in prev[-1]["dane"]:
                         d[k] = prev[-1]["dane"][k]
             elif self.w["typ"] == "SWZ":
@@ -3330,7 +3689,7 @@ class PanelDokumenty(QWidget):
         lay = QVBoxLayout(self)
         h = QHBoxLayout()
         h.addWidget(btn("Dodaj z szablonu…", self.z_szablonu, QStyle.SP_FileIcon))
-        h.addWidget(btn("Dobierz normy do pomiarów", self.dobierz))
+        h.addWidget(btn("Dobierz normy i opisy do pomiarów", self.dobierz))
         h.addWidget(btn("Wczytaj z pliku…", self.z_pliku, QStyle.SP_DialogOpenButton))
         h.addWidget(btn("Dodaj pusty", self.pusty))
         h.addWidget(btn("Usuń", self.usun, QStyle.SP_TrashIcon)); h.addStretch()
@@ -3349,9 +3708,11 @@ class PanelDokumenty(QWidget):
         self.tyt = QLineEdit(); self.tres = QPlainTextEdit()
         self.rodz = QComboBox(); self.rodz.addItems([r for r, _ in RODZ_DOK])
         pl.addWidget(QLabel("Tytuł")); pl.addWidget(self.tyt)
-        pl.addWidget(QLabel("Dotyczy pomiarów")); pl.addWidget(self.rodz)
-        pl.addWidget(QLabel("<i>Dokument dla danego pomiaru drukuje się tylko, gdy ten pomiar jest w protokole. "
-                            "Pozycja, która jest już w dokumencie wyżej, nie drukuje się drugi raz.</i>"))
+        self.rodz.setVisible(False)  # ustawiane w Kartoteki → Szablony, w protokole tylko informacja
+        self.l_rodz = QLabel(); self.l_rodz.setStyleSheet("color:#555")
+        pl.addWidget(self.l_rodz)
+        pl.addWidget(QLabel("<i>Pozycja, która jest już w dokumencie wyżej, nie drukuje się drugi raz. "
+                            "Przy jakim pomiarze drukuje się dokument, ustawiasz w Kartoteki → Szablony.</i>"))
         pl.addWidget(QLabel("Treść (gdzie się drukuje – ustawisz w „Opcje wydruku…”)")); pl.addWidget(self.tres)
         sp.addWidget(p); sp.setSizes([280, 720])
         lay.addWidget(sp)
@@ -3409,6 +3770,9 @@ class PanelDokumenty(QWidget):
             d = self.dok[i]
             self.tyt.setText(d["tytul"])
             self.rodz.blockSignals(True); self.rodz.setCurrentText(d.get("typy") or RODZ_DOK[0][0]); self.rodz.blockSignals(False)
+            kody = kody_dok(d.get("typy"))
+            self.l_rodz.setText("Drukuje się zawsze (dokument ogólny)." if not kody else
+                                f"Drukuje się tylko, gdy w protokole jest pomiar: {d.get('typy')}.")
             self.tres.blockSignals(True); self.tres.setPlainText(d["tresc"]); self.tres.blockSignals(False)
             self.akt = i
 
@@ -3502,11 +3866,36 @@ class PanelDokumenty(QWidget):
     def domyslne(self):
         DialogDomyslnychDok(self, self.ed.db).exec()
 
+    def uzupelnij_domyslne(self, pid):
+        """Raz na protokół: dokłada brakujące dokumenty domyślne (akty i opisy badań) – także w starych protokołach.
+        Dokument, który potem sam usuniesz, już nie wraca. Opisy drukują się tylko przy pomiarach, których dotyczą."""
+        p = self.ed.db.q1("SELECT opcje_druku FROM protokoly WHERE id=?", (pid,))
+        try:
+            op = json.loads(p["opcje_druku"] or "{}") if p else {}
+        except Exception:
+            op = {}
+        if op.get("dok_domyslne_ok"):
+            return False
+        mam = {d["tytul"] for d in self.dok}
+        nowe = [dict(tytul=r["tytul"], tresc=r["tresc"], typy=r["typy"] or "")
+                for r in self.ed.db.q("SELECT * FROM szablony WHERE domyslny=1 ORDER BY id") if r["tytul"] not in mam]
+        if nowe:
+            self.dok.extend(nowe); self.odswiez()
+        return bool(nowe)
+
     def zapisz(self, pid):
         self.ed.db.c.execute("DELETE FROM prot_dokumenty WHERE prot_id=?", (pid,))
         for i, d in enumerate(self.dok):
             self.ed.db.c.execute("INSERT INTO prot_dokumenty(prot_id,tytul,tresc,poz,typy) VALUES(?,?,?,?,?)",
                                  (pid, d["tytul"], d["tresc"], i, d.get("typy", "")))
+        p = self.ed.db.q1("SELECT opcje_druku FROM protokoly WHERE id=?", (pid,))
+        try:
+            op = json.loads(p["opcje_druku"] or "{}") if p else {}
+        except Exception:
+            op = {}
+        if not op.get("dok_domyslne_ok"):
+            op["dok_domyslne_ok"] = True
+            self.ed.db.c.execute("UPDATE protokoly SET opcje_druku=? WHERE id=?", (json.dumps(op), pid))
 
 
 def wczytaj_drzewo(db, pid):
@@ -3801,6 +4190,8 @@ class EdycjaProtokolu(QWidget):
         self.korzen = wczytaj_drzewo(db, pid)
         self.buduj_drzewo()
         self.zmiany = False
+        if self.p_dok.uzupelnij_domyslne(pid):
+            self.zmiany = True
         if getattr(self.p_uw, "_dodano_dom", False):
             self.zmiany = True
         for e in (self.p_nag.numer, self.p_nag.zn, self.p_nag.za, self.p_nag.on, self.p_nag.ol):
@@ -4293,7 +4684,10 @@ class EdycjaProtokolu(QWidget):
         d = DialogOpcjiDruku(self, opcje_druku(p))
         if d.exec():
             w = json.dumps(d.wynik())
-            self.db.x("UPDATE protokoly SET opcje_druku=? WHERE id=?", (w, self.pid))
+            nowe = dict(d.wynik())
+            if opcje_druku(p).get("dok_domyslne_ok"):
+                nowe["dok_domyslne_ok"] = True  # zachowaj znacznik „dokumenty domyślne już dodane”
+            self.db.x("UPDATE protokoly SET opcje_druku=? WHERE id=?", (json.dumps(nowe), self.pid))
             if d.dom.isChecked():
                 self.db.x("INSERT OR REPLACE INTO meta VALUES('druk_domyslny', ?)", (w,))
             else:
@@ -4494,7 +4888,7 @@ def html_protokolu(db, pid, strony=None):
         if par:
             h.append(f'<p style="font-size:8pt">{par}</p>')
         kol = [k for k in d["kol"] if k[0] != "uw"]
-        if t["typ"].startswith("RI-"):
+        if t["typ"].startswith("RI-") or d.get("filtruj_puste"):
             # drukuj tylko te pary przewodów, które coś mają (jak „Kreator tabeli” w PROTON+)
             uzyte = {k for r in t["wiersze"] if r["rodzaj"] == "P" for k, v in r["dane"].items() if num(v) is not None}
             kol = [k for k in kol if not (k[2] == "n" and k[0] not in uzyte)]
@@ -4524,7 +4918,8 @@ def html_protokolu(db, pid, strony=None):
                 cells.append(f"<td{al}{cl}>{'&nbsp;&nbsp;&nbsp;&nbsp;' if k == 'nazwa' and w_gr else ''}{e(s)}</td>")
             h.append(f'<tr><td align="center">{lp}</td>' + "".join(cells) + "</tr>")
         h.append("</table>")
-        h.append(f'<p class="leg">Legenda: {e(d["legenda"])}</p>')
+        if d.get("legenda"):
+            h.append(f'<p class="leg">Legenda: {e(d["legenda"])}</p>')
         if uwagi_wierszy:
             h.append('<p style="font-size:8pt"><b>Uwagi:</b> ' + "; ".join(e(x) for x in uwagi_wierszy) + "</p>")
     # --- dokumenty dodatkowe
