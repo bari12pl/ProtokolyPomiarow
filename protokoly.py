@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.36"  # eksport 1.36   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.37"  # eksport 1.37   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -584,15 +584,12 @@ MENU_POMIAROW = [
 ]
 
 OPCJE_OCENY = ["Tak", "Nie", "Pozytywna", "Negatywna", "Nie dotyczy", "Brak wymogu", "Uwagi"]
-OCENY_RECZNE = {"Pozytywna", "Negatywna", "Nie dotyczy", "Brak wymogu", "Uwagi"}
+OCENY_RECZNE = set(OPCJE_OCENY)
 OCENY_NEGATYWNE = {"Nie", "Negatywna", "Uwagi"}
 
 
 def _ustaw_ocene_auto(d, auto_val):
-    akt = (d.get("ocena") or "").strip()
-    if akt in OCENY_RECZNE:
-        return
-    if akt in ("Tak", "Nie") and not auto_val:
+    if d.get("_ocena_reczna"):
         return
     d["ocena"] = auto_val
 
@@ -834,6 +831,10 @@ def s2q(s):
     d = QDate.fromString(s or "", "yyyy-MM-dd")
     return d if d.isValid() else QDate.currentDate()
 
+def fmt_data(s):
+    d = QDate.fromString(s or "", "yyyy-MM-dd")
+    return d.toString("dd.MM.yyyy") if d.isValid() else (s or "")
+
 def btn(tekst, slot=None, ikona=None):
     b = QPushButton(tekst)
     if ikona is not None:
@@ -918,7 +919,7 @@ class EdytorFormularza(QDialog):
             if rodz == "txt":
                 e = QPlainTextEdit(w.get(klucz) or ""); e.setMinimumHeight(220)
             elif rodz == "data":
-                e = QDateEdit(s2q(w.get(klucz))); e.setCalendarPopup(True); e.setDisplayFormat("yyyy-MM-dd")
+                e = QDateEdit(s2q(w.get(klucz))); e.setCalendarPopup(True); e.setDisplayFormat("dd.MM.yyyy")
             elif isinstance(rodz, list):
                 e = QComboBox(); e.setEditable(True); e.addItems(rodz); e.setCurrentText(w.get(klucz) or "")
             else:
@@ -1742,14 +1743,17 @@ class PanelNaglowek(QWidget):
         lay = QVBoxLayout(self)
         g = QGroupBox("Identyfikacja"); gl = QGridLayout(g)
         self.numer = QLineEdit(); self.numer.setMaximumWidth(140)
-        self.dprot = QDateEdit(); self.dprot.setCalendarPopup(True); self.dprot.setDisplayFormat("yyyy-MM-dd")
-        self.dbad = QDateEdit(); self.dbad.setCalendarPopup(True); self.dbad.setDisplayFormat("yyyy-MM-dd")
+        self.dprot = QDateEdit(); self.dprot.setCalendarPopup(True); self.dprot.setDisplayFormat("dd.MM.yyyy")
+        self.dbad = QDateEdit(); self.dbad.setCalendarPopup(True); self.dbad.setDisplayFormat("dd.MM.yyyy")
         self.rodzaj = QComboBox(); self.rodzaj.setEditable(True)
         self.rodzaj.addItems([r["nazwa"] for r in db.q("SELECT nazwa FROM rodzaje ORDER BY id")])
         gl.addWidget(QLabel("Numer protokołu"), 0, 0); gl.addWidget(self.numer, 0, 1)
         gl.addWidget(QLabel("Data protokołu"), 0, 2); gl.addWidget(self.dprot, 0, 3)
         gl.addWidget(QLabel("Data badania"), 0, 4); gl.addWidget(self.dbad, 0, 5)
-        gl.addWidget(QLabel("Rodzaj protokołu"), 1, 0); gl.addWidget(self.rodzaj, 1, 1, 1, 5)
+        self.utworzyl = QComboBox(); self.utworzyl.setEditable(True)
+        self.utworzyl.addItems([r["nazwisko"] for r in db.q("SELECT nazwisko FROM wykonawcy ORDER BY nazwisko")])
+        gl.addWidget(QLabel("Rodzaj protokołu"), 1, 0); gl.addWidget(self.rodzaj, 1, 1, 1, 3)
+        gl.addWidget(QLabel("Utworzony przez"), 1, 4); gl.addWidget(self.utworzyl, 1, 5)
         lay.addWidget(g)
         g = QGroupBox("Zleceniodawca i obiekt"); gl = QGridLayout(g)
         self.zn = QLineEdit(); self.za = QLineEdit(); self.on = QLineEdit(); self.ol = QLineEdit()
@@ -1778,7 +1782,7 @@ class PanelNaglowek(QWidget):
 
     def laduj(self, p):
         self.numer.setText(p["numer"] or ""); self.dprot.setDate(s2q(p["data_prot"])); self.dbad.setDate(s2q(p["data_bad"]))
-        self.rodzaj.setCurrentText(p["rodzaj"] or ""); self.zn.setText(p["zlec_nazwa"] or ""); self.za.setText(p["zlec_adres"] or "")
+        self.rodzaj.setCurrentText(p["rodzaj"] or ""); self.utworzyl.setCurrentText(p["utworzyl"] or ""); self.zn.setText(p["zlec_nazwa"] or ""); self.za.setText(p["zlec_adres"] or "")
         self.on.setText(p["obiekt_nazwa"] or ""); self.ol.setText(p["lokalizacja"] or "")
         self.zid, self.oid = p["zlec_id"], p["obiekt_id"]
         self.mierniki = [r["miernik_id"] for r in self.ed.db.q("SELECT miernik_id FROM prot_mierniki WHERE prot_id=? ORDER BY poz", (p["id"],))]
@@ -1823,10 +1827,10 @@ class PanelNaglowek(QWidget):
 
     def zapisz(self, pid):
         db = self.ed.db
-        db.c.execute("""UPDATE protokoly SET numer=?,data_prot=?,data_bad=?,rodzaj=?,zlec_id=?,zlec_nazwa=?,zlec_adres=?,
+        db.c.execute("""UPDATE protokoly SET numer=?,data_prot=?,data_bad=?,rodzaj=?,utworzyl=?,zlec_id=?,zlec_nazwa=?,zlec_adres=?,
                         obiekt_id=?,obiekt_nazwa=?,lokalizacja=? WHERE id=?""",
                      (self.numer.text().strip(), q2s(self.dprot.date()), q2s(self.dbad.date()), self.rodzaj.currentText(),
-                      self.zid, self.zn.text(), self.za.text(), self.oid, self.on.text(), self.ol.text(), pid))
+                      self.utworzyl.currentText().strip(), self.zid, self.zn.text(), self.za.text(), self.oid, self.on.text(), self.ol.text(), pid))
         m = re.match(r"\s*(\d+)\s*/\s*(\d{4})", self.numer.text())
         if m:
             db.c.execute("UPDATE protokoly SET nr=?, rok=? WHERE id=?", (int(m.group(1)), int(m.group(2)), pid))
@@ -1873,10 +1877,13 @@ class DelegatOceny(QAbstractItemDelegate):
 
     def createEditor(self, parent, option, index):
         cb = QComboBox(parent)
-        cb.addItems([""] + OPCJE_OCENY)
-        cb.activated.connect(lambda *_: self.commitData.emit(cb))
-        cb.activated.connect(lambda *_: self.closeEditor.emit(cb, QAbstractItemDelegate.NoHint))
+        cb.addItems(OPCJE_OCENY)
+        cb.textActivated.connect(lambda _t, c=cb: self._zatwierdz(c))
         return cb
+
+    def _zatwierdz(self, cb):
+        self.commitData.emit(cb)
+        self.closeEditor.emit(cb, QAbstractItemDelegate.NoHint)
 
     def setEditorData(self, editor, index):
         val = index.data(Qt.EditRole) or ""
@@ -2628,7 +2635,8 @@ class PanelTabeli(QWidget):
             dop = [o for o in OPCJE_OCENY if o.lower() == tekst.lower()]
             tekst = dop[0] if dop else tekst
             r["dane"][k] = tekst
-            if tekst == "":
+            r["dane"]["_ocena_reczna"] = bool(tekst)
+            if not tekst:
                 oblicz(self.w["typ"], self.w["params"], r["dane"])
             self.wypelnij(); self.ed.zmieniono()
             return
@@ -3180,7 +3188,7 @@ class PanelUwagi(QWidget):
         self.uw = QPlainTextEdit(); lay.addWidget(self.uw)
         dol = QHBoxLayout()
         g = QGroupBox("Data następnych badań"); gl = QFormLayout(g)
-        self.nast = QDateEdit(); self.nast.setCalendarPopup(True); self.nast.setDisplayFormat("yyyy-MM-dd")
+        self.nast = QDateEdit(); self.nast.setCalendarPopup(True); self.nast.setDisplayFormat("dd.MM.yyyy")
         self.lata = QSpinBox(); self.lata.setRange(1, 10); self.lata.setValue(5); self.lata.setSuffix(" lat")
         b = btn("Ustaw od daty badania", self.ustaw_nast)
         gl.addRow("Nie później niż", self.nast); gl.addRow("Okres", self.lata); gl.addRow(b)
@@ -3241,15 +3249,21 @@ class PanelUwagi(QWidget):
         for w, sciezka in self.ed.wszystkie_tabele():
             typ = w["typ"]
             n, lp = [], 0
+            akt_grupa = ""
             for r in w["wiersze"]:
+                if r["rodzaj"] == "G":
+                    akt_grupa = (r["dane"].get("nazwa") or "").strip()
+                    continue
                 if r["rodzaj"] != "P":
                     continue
                 lp += 1
                 o = oblicz(typ, w["params"], r["dane"]).get("ocena")
                 uw_w = (r["dane"].get("uw") or "").strip()
                 if o in OCENY_NEGATYWNE or uw_w:
-                    dop = f" – {uw_w}" if uw_w else ""
-                    n.append(f'- {lp}. {r["dane"].get("nazwa", "")}, ocena: {o or "-"}{dop}')
+                    obw = (r["dane"].get("nazwa") or "").strip()
+                    pelna_nazwa = f"{akt_grupa} – {obw}" if akt_grupa else obw
+                    dop = f" ({uw_w})" if uw_w else ""
+                    n.append(f"- {lp}. {pelna_nazwa}, ocena: {o or '-'}{dop}")
             if n:
                 sekcje.append(f'{sciezka}{typ} – {TYPY[typ]["tytul"]}\n' + "\n".join(n))
         if not sekcje:
@@ -3802,6 +3816,7 @@ class EdycjaProtokolu(QWidget):
             e.textEdited.connect(self.zmieniono)
         self.p_nag.dprot.dateChanged.connect(self.zmieniono); self.p_nag.dbad.dateChanged.connect(self.zmieniono)
         self.p_nag.rodzaj.currentTextChanged.connect(self.zmieniono)
+        self.p_nag.utworzyl.currentTextChanged.connect(self.zmieniono)
 
     def tytul_karty(self):
         return f"Edycja #{self.p_nag.numer.text()} {self.p_nag.on.text()}" + (" *" if self.zmiany else "")
@@ -4478,8 +4493,8 @@ def html_protokolu(db, pid, strony=None):
     h.append('<p style="font-size:16pt; margin-left:40px">Obiekt</p>')
     h.append(f'<p align="center"><span style="font-size:17pt; font-weight:bold">{e(p["obiekt_nazwa"])}<br>{e(p["lokalizacja"])}</span></p><br>')
     h.append(f'<table style="font-size:16pt; margin-left:40px" cellpadding="3"><tr><td width="330">Data wykonywania pomiarów:</td>'
-             f'<td>{e(p["data_bad"])}</td></tr><tr><td>Rodzaj pomiarów:</td><td>{e(p["rodzaj"])}</td></tr></table><br><br>')
-    h.append(f'<p style="font-size:16pt; margin-left:40px">Data następnych pomiarów<br>&nbsp;&nbsp;Nie później niż {e(p["nastepne"])}</p><br>')
+             f'<td>{e(fmt_data(p["data_bad"]))}</td></tr><tr><td>Rodzaj pomiarów:</td><td>{e(p["rodzaj"])}</td></tr></table><br><br>')
+    h.append(f'<p style="font-size:16pt; margin-left:40px">Data następnych pomiarów<br>&nbsp;&nbsp;Nie później niż {e(fmt_data(p["nastepne"]))}</p><br>')
     h.append(f'<p style="font-size:16pt; margin-left:40px">Pomiary wykonali<br>' + "<br>".join(e(x) for x in wyk) + "</p>")
     if pieczatki:
         h.append(f'<p style="margin-left:40px">{pieczatki}</p>')
@@ -4517,7 +4532,7 @@ def html_protokolu(db, pid, strony=None):
         plan.append((o, t, nag))
     # --- spis treści + nagłówek
     h.append('<p style="page-break-before:always"></p>')
-    h.append(f'<p style="text-align:right">Data dokumentu: {e(p["data_prot"])}</p>')
+    h.append(f'<p style="text-align:right">Data dokumentu: {e(fmt_data(p["data_prot"]))}</p>')
     h.append(f'<h1 style="font-size:15pt">Protokół nr {e(p["numer"])}</h1><p style="text-align:center">{e(p["rodzaj"])}</p>')
     wc = "\u00a0" * 5
     na_pocz = op.get("dok_miejsce") == "poczatek"
@@ -4552,7 +4567,7 @@ def html_protokolu(db, pid, strony=None):
     h.append('<table cellpadding="2">'
              f'<tr><td width="170"><b>Zleceniodawca:</b></td><td>{e(p["zlec_nazwa"])}, {e(p["zlec_adres"])}</td></tr>'
              f'<tr><td><b>Obiekt:</b></td><td>{e(p["obiekt_nazwa"])}, {e(p["lokalizacja"])}</td></tr>'
-             f'<tr><td><b>Data badania:</b></td><td>{e(p["data_bad"])}</td></tr></table>')
+             f'<tr><td><b>Data badania:</b></td><td>{e(fmt_data(p["data_bad"]))}</td></tr></table>')
     if mier:
         h.append('<h3>Przyrządy pomiarowe</h3><table class="t" width="100%" cellspacing="0"><tr><th>Typ</th><th>Nazwa miernika</th><th>Numer seryjny</th></tr>' +
                  "".join(f'<tr><td>{e(m["typ"])}</td><td>{e(m["nazwa"])}</td><td>{e(m["numer"])}</td></tr>' for m in mier) + "</table>")
@@ -4560,7 +4575,7 @@ def html_protokolu(db, pid, strony=None):
     h.append(f'<p><b>Orzeczenie:</b> {e(p["orzeczenie"])}</p>')
     if (p["uwagi"] or "").strip():
         h.append("<p><b>Uwagi do pomiarów:</b><br>" + e(p["uwagi"]).replace("\n", "<br>") + "</p>")
-    h.append(f'<p><b>Data następnych badań:</b> nie później niż {e(p["nastepne"])}</p>')
+    h.append(f'<p><b>Data następnych badań:</b> nie później niż {e(fmt_data(p["nastepne"]))}</p>')
     h.append("<p><b>Wykonawcy pomiarów:</b> " + ", ".join(e(x) for x in wyk) + "</p>")
     if pieczatki:
         h.append(f"<p>{pieczatki}</p>")
@@ -5014,7 +5029,8 @@ class ListaProtokolow(QWidget):
         self.t.setRowCount(len(rows))
         for i, r in enumerate(rows):
             for j, (k, _) in enumerate(self.KOL):
-                it = QTableWidgetItem(r[k] or "")
+                tekst = fmt_data(r[k]) if k == "data_bad" else (r[k] or "")
+                it = QTableWidgetItem(tekst)
                 it.setData(Qt.UserRole, r["id"])
                 self.t.setItem(i, j, it)
         self.t.setSortingEnabled(True)
@@ -5144,7 +5160,8 @@ class OknoAlarmow(QDialog):
         self.t.setRowCount(len(rows))
         for i, r in enumerate(rows):
             for j, k in enumerate(["nastepne", "numer", "zlec_nazwa", "obiekt_nazwa", "lokalizacja"]):
-                it = QTableWidgetItem(r[k] or "")
+                tekst = fmt_data(r[k]) if k == "nastepne" else (r[k] or "")
+                it = QTableWidgetItem(tekst)
                 if r["nastepne"] < q2s(QDate.currentDate()):
                     it.setForeground(QBrush(QColor("#C00000")))
                 self.t.setItem(i, j, it)
