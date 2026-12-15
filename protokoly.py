@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.45"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.46"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -182,8 +182,9 @@ def dokumenty_do_druku(dok, typy_w_protokole):
                         continue
                     dodane.add(k)
                 nb.append(l)
-            if any(l.lstrip().startswith(("-", "–", "•")) for l in nb):
-                nowe_bloki.append(nb)
+            byla_lista = any(l.lstrip().startswith(("-", "–", "•")) for l in b)
+            if not byla_lista or any(l.lstrip().startswith(("-", "–", "•")) for l in nb):
+                nowe_bloki.append(nb)  # zwykły tekst (opis) zostaje; blok listy tylko gdy coś w nim zostało
         byly |= dodane
         if not nowe_bloki:
             wynik.append((d, None, "wszystkie pozycje są już w dokumencie wyżej")); continue
@@ -225,6 +226,18 @@ Sprawdzono ciągłość połączeń, ze szczególnym uwzględnieniem części in
 Badanie wykonano z uwzględnieniem wymagań norm serii PN-EN 62305."""),
  ('Opis badania – oględziny', 'Oględziny', """Oględziny wykonano przed próbami i pomiarami, zgodnie z PN-HD 60364-6:2016-07. Sprawdzono w szczególności: sposób ochrony przed porażeniem prądem elektrycznym, dobór i oznaczenie przewodów (barwy żył N i PE), dobór zabezpieczeń do przekrojów przewodów, stan osprzętu, obudów i aparatury, oznaczenie obwodów w rozdzielnicach, obecność połączeń wyrównawczych oraz dostęp do urządzeń w celu obsługi i konserwacji."""),
 ]
+
+def szablony_pomiarow():
+    """Jeden szablon na rodzaj pomiaru: opis badania + normy (z NORMY_2026 i OPISY_BADAN)."""
+    nazwy = {"SWZ – samoczynne wyłączenie zasilania": "SWZ", "RI – rezystancja izolacji": "RI", "RCD – wyłączniki różnicowoprądowe": "RCD",
+             "Ciągłość przewodów ochronnych i uziemienia": "Ciągłość przewodów i uziemienia", "Instalacja piorunochronna": "Instalacja piorunochronna",
+             "Oględziny": "Oględziny"}
+    normy = {r: t for tyt, r, d_, t in NORMY_2026 if r != "Ogólne (wszystkie pomiary)"}
+    out = []
+    for tyt, rodz, opis in OPISY_BADAN:
+        out.append((f"{nazwy.get(rodz, rodz)} – opis badania i normy", rodz, opis + ("\n\nNORMY\n" + normy[rodz] if rodz in normy else "")))
+    return out
+
 
 NORMY_OGOLNE_2026_V2 = """AKTY PRAWNE
 - Ustawa z dnia 7 lipca 1994 r. – Prawo budowlane (Dz. U. z 2026 r. poz. 524 z późn. zm.) – art. 62 (kontrole okresowe obiektów budowlanych)
@@ -457,6 +470,33 @@ class Baza:
                 if not self.q1("SELECT 1 FROM szablony WHERE tytul=?", (tyt,)):
                     c.execute("INSERT INTO szablony(tytul,tresc,typy,domyslny) VALUES(?,?,?,1)", (tyt, tresc, rodz))
             c.execute("INSERT INTO meta VALUES('normy_ogolne_v3','1')")
+        if not self.q1("SELECT 1 FROM meta WHERE klucz='szablony_v4'"):
+            # opis badania i normy danego pomiaru w jednym szablonie
+            stare = {}
+            for tyt, rodz, d_, tresc in NORMY_2026:
+                if rodz != "Ogólne (wszystkie pomiary)":
+                    stare[tyt] = tresc
+            for tyt, rodz, tresc in OPISY_BADAN:
+                stare[tyt] = tresc
+            nowe_po_rodz = {r: (t, tr) for t, r, tr in szablony_pomiarow()}
+            for tyt, rodz, tresc in szablony_pomiarow():
+                if not self.q1("SELECT 1 FROM szablony WHERE tytul=?", (tyt,)):
+                    c.execute("INSERT INTO szablony(tytul,tresc,typy,domyslny) VALUES(?,?,?,1)", (tyt, tresc, rodz))
+            for tyt, tresc in stare.items():
+                r = self.q1("SELECT id, tresc FROM szablony WHERE tytul=?", (tyt,))
+                if r and (r["tresc"] or "").strip() == tresc.strip():
+                    c.execute("DELETE FROM szablony WHERE id=?", (r["id"],))
+                elif r:
+                    c.execute("UPDATE szablony SET domyslny=0 WHERE id=?", (r["id"],))  # zmieniony – zostaje, ale nie domyślny
+            # w protokołach: niezmieniony „Opis badania – X” → „X – opis badania i normy”, niezmienione „Normy – X” usuń
+            for d in self.q("SELECT id, tytul, tresc, typy FROM prot_dokumenty"):
+                if d["tytul"] in stare and (d["tresc"] or "").strip() == stare[d["tytul"]].strip():
+                    if d["tytul"].startswith("Opis badania") and d["typy"] in nowe_po_rodz:
+                        t, tr = nowe_po_rodz[d["typy"]]
+                        c.execute("UPDATE prot_dokumenty SET tytul=?, tresc=? WHERE id=?", (t, tr, d["id"]))
+                    else:
+                        c.execute("DELETE FROM prot_dokumenty WHERE id=?", (d["id"],))
+            c.execute("INSERT INTO meta VALUES('szablony_v4','1')")
         if not self.q1("SELECT 1 FROM meta WHERE klucz='nazwy_v3'"):
             # ujednolicenie nazw: "S301B", "S201-B" -> "S301 B", "S201 B"; F&F po Legrandzie
             for z in self.q("SELECT id, nazwa FROM zabezpieczenia WHERE rodzaj='N'"):
