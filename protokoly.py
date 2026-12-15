@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.41"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.42"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -156,6 +156,8 @@ def dokumenty_do_druku(dok, typy_w_protokole):
         if kody and not any(t.startswith(k) for t in typy_w_protokole for k in kody):
             wynik.append((d, None, "brak takiego pomiaru w protokole")); continue
         tresc = d.get("tresc") or ""
+        if not tresc.strip():
+            wynik.append((d, None, "dokument jest pusty")); continue
         if tresc.startswith(d.get("tytul") or "\0"):
             tresc = tresc[len(d["tytul"]):].lstrip()
         bloki, blok = [], []
@@ -189,8 +191,42 @@ def dokumenty_do_druku(dok, typy_w_protokole):
     return wynik
 
 
-NORMY_2026 = [
- ("Akty prawne i normy – ogólne", "Ogólne (wszystkie pomiary)", True, """AKTY PRAWNE
+OPISY_BADAN = [
+ ('Opis badania – rezystancja izolacji', 'RI – rezystancja izolacji', """Pomiar wykonano przy odłączonym zasilaniu, w warunkach zbliżonych do warunków normalnej pracy instalacji. Rezystancję izolacji zmierzono między przewodami czynnymi oraz między przewodami czynnymi a przewodem ochronnym połączonym z układem uziemiającym. Na czas pomiaru przewody czynne mogą być połączone ze sobą.
+
+Wymagania według PN-HD 60364-6:2016-07 (napięcie probiercze d.c. – najmniejsza dopuszczalna rezystancja izolacji):
+SELV i PELV: 250 V – 0,5 MΩ
+do 500 V, w tym FELV: 500 V – 1,0 MΩ
+powyżej 500 V: 1000 V – 1,0 MΩ
+
+Ocena jest pozytywna, jeżeli każda zmierzona wartość jest nie mniejsza od wymaganej rezystancji Rw. Zwrócono również uwagę na wyraźne różnice między wynikami poszczególnych obwodów, które mogą świadczyć o pogorszeniu stanu izolacji."""),
+ ('Opis badania – samoczynne wyłączenie zasilania', 'SWZ – samoczynne wyłączenie zasilania', """Urządzenie ochronne powinno samoczynnie wyłączyć zasilanie obwodu w przypadku zwarcia między przewodem liniowym a częścią przewodzącą dostępną lub przewodem ochronnym, w czasie wystarczająco krótkim, aby nie wystąpiło niebezpieczeństwo porażenia. Pomiary impedancji pętli zwarcia wykonano w warunkach zbliżonych do warunków normalnej pracy instalacji.
+
+W układzie TN samoczynne wyłączenie jest zapewnione, jeżeli spełniony jest warunek PN-HD 60364-4-41:2017-09: Zs · Ia ≤ U0, gdzie Zs – impedancja pętli zwarcia, Ia – prąd zapewniający zadziałanie urządzenia wyłączającego w wymaganym czasie, U0 – napięcie znamionowe względem ziemi. W protokole wartość dopuszczalną wyznaczono jako Zs = U0 / (Wk · Ia), a ocena jest pozytywna, jeżeli zmierzona impedancja Zsz nie jest większa od Zs.
+
+Maksymalne czasy wyłączenia w obwodach odbiorczych układu TN (prąd przemienny):
+50 V < U0 ≤ 120 V: 0,8 s
+120 V < U0 ≤ 230 V: 0,4 s
+230 V < U0 ≤ 400 V: 0,2 s
+U0 > 400 V: 0,1 s
+W obwodach rozdzielczych dopuszcza się czas wyłączenia nie dłuższy niż 5 s.
+
+W układzie TT, przy zabezpieczeniu wyłącznikiem różnicowoprądowym, wymagany jest warunek RA · IΔn ≤ 50 V, gdzie RA – suma rezystancji uziomu i przewodu ochronnego części przewodzących dostępnych."""),
+ ('Opis badania – wyłączniki różnicowoprądowe', 'RCD – wyłączniki różnicowoprądowe', """Sprawdzono działanie wyłączników różnicowoprądowych przyciskiem TEST oraz miernikiem, mierząc prąd zadziałania IA i czas zadziałania tA przy znamionowym prądzie różnicowym IΔn.
+
+Ocena jest pozytywna, jeżeli prąd zadziałania mieści się w granicach 0,5 · IΔn ≤ IA ≤ IΔn, a czas zadziałania nie przekracza 300 ms (dla wyłączników selektywnych typu S – 500 ms)."""),
+ ('Opis badania – ciągłość przewodów i uziemienia', 'Ciągłość przewodów ochronnych i uziemienia', """Ciągłość przewodów ochronnych oraz połączeń wyrównawczych głównych i dodatkowych sprawdzono miernikiem małych rezystancji (PN-EN 61557-4). Ocena jest pozytywna, jeżeli zmierzona rezystancja nie przekracza wartości dopuszczalnej.
+
+Rezystancję uziemienia zmierzono miernikiem rezystancji uziemień (PN-EN 61557-5). Wynik przeliczono z uwzględnieniem współczynnika sezonowych zmian rezystywności gruntu kr: Ru = Ruz · kr. Ocena jest pozytywna, jeżeli Ru nie jest większa od wymaganej rezystancji Rw."""),
+ ('Opis badania – instalacja piorunochronna', 'Instalacja piorunochronna', """Wykonano oględziny instalacji piorunochronnej w celu oceny jej stanu technicznego: sprawdzono zwody, przewody odprowadzające, połączenia i złącza kontrolne oraz stopień skorodowania elementów, zwłaszcza na poziomie gruntu.
+
+Sprawdzono ciągłość połączeń, ze szczególnym uwzględnieniem części instalacji niewidocznych podczas oględzin. Zmierzono rezystancję uziemienia na złączach kontrolnych, a wynik przeliczono z uwzględnieniem współczynnika sezonowych zmian rezystywności gruntu kr: Ru = Ruz · kr. Ocena jest pozytywna, jeżeli zachowana jest ciągłość połączeń, a Ru nie jest większa od wymaganej rezystancji Rw.
+
+Badanie wykonano z uwzględnieniem wymagań norm serii PN-EN 62305."""),
+ ('Opis badania – oględziny', 'Oględziny', """Oględziny wykonano przed próbami i pomiarami, zgodnie z PN-HD 60364-6:2016-07. Sprawdzono w szczególności: sposób ochrony przed porażeniem prądem elektrycznym, dobór i oznaczenie przewodów (barwy żył N i PE), dobór zabezpieczeń do przekrojów przewodów, stan osprzętu, obudów i aparatury, oznaczenie obwodów w rozdzielnicach, obecność połączeń wyrównawczych oraz dostęp do urządzeń w celu obsługi i konserwacji."""),
+]
+
+NORMY_OGOLNE_2026_V2 = """AKTY PRAWNE
 - Ustawa z dnia 7 lipca 1994 r. – Prawo budowlane (Dz. U. z 2026 r. poz. 524 z późn. zm.) – art. 62 (kontrole okresowe obiektów budowlanych)
 - Ustawa z dnia 10 kwietnia 1997 r. – Prawo energetyczne (Dz. U. z 2026 r. poz. 43 z późn. zm.)
 - Rozporządzenie Ministra Finansów i Gospodarki z dnia 20 listopada 2026 r. w sprawie warunków technicznych, jakim powinny odpowiadać budynki i ich usytuowanie, oraz warunków technicznych użytkowania budynków mieszkalnych (Dz. U. z 2026 r. poz. 1579)
@@ -228,6 +264,71 @@ NORMY – APARATURA I OZNACZENIA
 - PN-EN 60269-1 Bezpieczniki topikowe niskonapięciowe – Część 1: Wymagania ogólne
 - PN-EN 61008-1 Wyłączniki różnicowoprądowe bez wbudowanego zabezpieczenia nadprądowego (RCCB)
 - PN-EN 61009-1 Wyłączniki różnicowoprądowe z wbudowanym zabezpieczeniem nadprądowym (RCBO)
+
+NORMY – OCHRONA ODGROMOWA
+- PN-EN 62305-1:2011 Ochrona odgromowa – Część 1: Zasady ogólne
+- PN-EN 62305-2:2012 Ochrona odgromowa – Część 2: Zarządzanie ryzykiem
+- PN-EN 62305-3:2011 Ochrona odgromowa – Część 3: Uszkodzenia fizyczne obiektów i zagrożenie życia
+- PN-EN 62305-4:2011 Ochrona odgromowa – Część 4: Urządzenia elektryczne i elektroniczne w obiektach
+- PN-EN IEC 62305-1…4:2025 (nowe wydania – gdy instalacja była projektowana według nich)"""
+
+NORMY_2026 = [
+ ("Akty prawne i normy – ogólne", "Ogólne (wszystkie pomiary)", True, """AKTY PRAWNE
+- Ustawa z dnia 7 lipca 1994 r. – Prawo budowlane (Dz. U. z 2026 r. poz. 524 z późn. zm.) – art. 62 (kontrole okresowe obiektów budowlanych)
+- Ustawa z dnia 10 kwietnia 1997 r. – Prawo energetyczne (Dz. U. z 2026 r. poz. 43 z późn. zm.)
+- Rozporządzenie Ministra Finansów i Gospodarki z dnia 20 listopada 2026 r. w sprawie warunków technicznych, jakim powinny odpowiadać budynki i ich usytuowanie, oraz warunków technicznych użytkowania budynków mieszkalnych (Dz. U. z 2026 r. poz. 1579)
+- Rozporządzenie Ministra Klimatu i Środowiska z dnia 1 lipca 2022 r. w sprawie szczegółowych zasad stwierdzania posiadania kwalifikacji przez osoby zajmujące się eksploatacją urządzeń, instalacji i sieci (Dz. U. z 2022 r. poz. 1392)
+- Rozporządzenie Ministra Energii z dnia 28 sierpnia 2019 r. w sprawie bezpieczeństwa i higieny pracy przy urządzeniach energetycznych (Dz. U. z 2021 r. poz. 1210)
+- Rozporządzenie Ministra Pracy i Polityki Socjalnej z dnia 26 września 1997 r. w sprawie ogólnych przepisów bezpieczeństwa i higieny pracy (z późn. zm.)
+- Rozporządzenie Ministra Pracy i Polityki Socjalnej z dnia 28 maja 1996 r. w sprawie rodzajów prac wymagających szczególnej sprawności psychofizycznej (Dz. U. z 1996 r. nr 62 poz. 287)
+- Ustawa z dnia 11 maja 2001 r. – Prawo o miarach (z późn. zm.)
+- Rozporządzenie Ministra Klimatu i Środowiska z dnia 24 lipca 2023 r. w sprawie warunków technicznych, jakim powinny odpowiadać bazy i stacje paliw płynnych, bazy i stacje gazu płynnego, rurociągi przesyłowe dalekosiężne służące do transportu ropy naftowej i produktów naftowych i ich usytuowanie (Dz. U. z 2023 r. poz. 1707) – dotyczy stacji paliw
+
+NORMY – INSTALACJE ELEKTRYCZNE NISKIEGO NAPIĘCIA (PN-HD 60364)
+- PN-HD 60364-1:2010 Część 1: Wymagania podstawowe, ustalanie ogólnych charakterystyk, definicje
+- PN-HD 60364-4-41:2017-09 Część 4-41: Ochrona dla zapewnienia bezpieczeństwa – Ochrona przed porażeniem elektrycznym
+- PN-HD 60364-4-42:2011 Część 4-42: Ochrona dla zapewnienia bezpieczeństwa – Ochrona przed skutkami oddziaływania cieplnego
+- PN-HD 60364-4-43 Część 4-43: Ochrona dla zapewnienia bezpieczeństwa – Ochrona przed prądem przetężeniowym
+- PN-HD 60364-4-442:2012 Część 4-442: Ochrona dla zapewnienia bezpieczeństwa – Ochrona instalacji niskiego napięcia przed przepięciami dorywczymi
+- PN-HD 60364-4-443 Część 4-443: Ochrona dla zapewnienia bezpieczeństwa – Ochrona przed zaburzeniami napięciowymi i elektromagnetycznymi – Ochrona przed przepięciami atmosferycznymi lub łączeniowymi
+- PN-HD 60364-5-51:2011 Część 5-51: Dobór i montaż wyposażenia elektrycznego – Postanowienia ogólne
+- PN-HD 60364-5-52:2011 Część 5-52: Dobór i montaż wyposażenia elektrycznego – Oprzewodowanie
+- PN-HD 60364-5-53 Część 5-53: Dobór i montaż wyposażenia elektrycznego – Aparatura rozdzielcza i sterownicza
+- PN-HD 60364-5-54:2011 Część 5-54: Dobór i montaż wyposażenia elektrycznego – Układy uziemiające i przewody ochronne
+- PN-HD 60364-5-56 Część 5-56: Dobór i montaż wyposażenia elektrycznego – Instalacje bezpieczeństwa
+- PN-HD 60364-6:2016-07 Część 6: Sprawdzanie
+- PN-HD 60364-7-701 Część 7-701: Wymagania dotyczące specjalnych instalacji lub lokalizacji – Pomieszczenia wyposażone w wannę lub prysznic
+
+NORMY – PRZYRZĄDY POMIAROWE (PN-EN 61557)
+- PN-EN 61557-1 Część 1: Wymagania ogólne
+- PN-EN 61557-2 Część 2: Rezystancja izolacji
+- PN-EN 61557-3 Część 3: Impedancja pętli zwarcia
+- PN-EN 61557-4 Część 4: Rezystancja przewodów uziemiających, ochronnych i wyrównawczych
+- PN-EN 61557-5 Część 5: Rezystancja uziemienia
+- PN-EN 61557-6 Część 6: Skuteczność zabezpieczeń różnicowoprądowych (RCD) w sieciach TT, TN i IT
+- PN-EN 61557-10 Część 10: Wielofunkcyjne urządzenia pomiarowe do sprawdzania, pomiarów lub monitorowania środków ochronnych
+
+NORMY – APARATURA I OZNACZENIA
+- PN-IEC 60050-195:2001 Międzynarodowy słownik terminologiczny elektryki – Uziemienia i ochrona przeciwporażeniowa
+- PN-IEC 60050-826:2007 Międzynarodowy słownik terminologiczny elektryki – Instalacje elektryczne
+- PN-EN 61140:2016-07 Ochrona przed porażeniem prądem elektrycznym – Wspólne aspekty instalacji i urządzeń
+- PN-EN 60038:2012 Napięcia znormalizowane CENELEC
+- PN-EN 60445:2022-04 Zasady podstawowe i bezpieczeństwa przy współdziałaniu człowieka z maszyną, oznaczanie i identyfikacja – Identyfikacja zacisków urządzeń i zakończeń przewodów
+- PN-EN 60529 Stopnie ochrony zapewniane przez obudowy (Kod IP)
+- PN-EN 60073 Zasady podstawowe i bezpieczeństwa przy współdziałaniu człowieka z maszyną, oznaczanie i identyfikacja – Zasady kodowania wskaźników i elementów manipulacyjnych
+- PN-EN 61558-2 Bezpieczeństwo transformatorów, dławików, zasilaczy (norma wieloarkuszowa)
+- PN-HD 308 S2:2007 Identyfikacja żył w kablach i przewodach oraz w przewodach sznurowych
+- PN-EN 60898-1 Wyłączniki do zabezpieczeń przetężeniowych instalacji domowych i podobnych
+- PN-EN 60269-1 Bezpieczniki topikowe niskonapięciowe – Część 1: Wymagania ogólne
+- PN-EN 61008-1 Wyłączniki różnicowoprądowe bez wbudowanego zabezpieczenia nadprądowego (RCCB)
+- PN-EN 61009-1 Wyłączniki różnicowoprądowe z wbudowanym zabezpieczeniem nadprądowym (RCBO)
+
+NORMY – BADANIA, NARZĘDZIA, OŚWIETLENIE
+- PN-E-04700:1998/Az1:2000 Urządzenia i układy elektryczne w obiektach elektroenergetycznych – Wytyczne przeprowadzania pomontażowych badań odbiorczych
+- PN-EN 62841-1:2015-11 Narzędzia ręczne o napędzie elektrycznym – Bezpieczeństwo użytkowania – Część 1: Wymagania ogólne
+- PN-88/E-08400-10 Narzędzia ręczne o napędzie elektrycznym – Badania kontrolne w czasie eksploatacji
+- PN-EN 12464-1:2022-01 Światło i oświetlenie – Oświetlenie miejsc pracy – Część 1: Miejsca pracy we wnętrzach
+- PN-EN 1838:2013-11 Zastosowanie oświetlenia – Oświetlenie awaryjne
 
 NORMY – OCHRONA ODGROMOWA
 - PN-EN 62305-1:2011 Ochrona odgromowa – Część 1: Zasady ogólne
@@ -333,10 +434,29 @@ class Baza:
             r = self.q1("SELECT id, tresc FROM szablony WHERE tytul='Akty prawne i normy – ogólne'")
             if r and (r["tresc"] or "").strip() == NORMY_OGOLNE_2026_V1.strip():
                 c.execute("UPDATE szablony SET tresc=? WHERE id=?", (pelna, r["id"]))
+            elif r and (r["tresc"] or "").strip() == pelna.strip():
+                pass  # nowa baza – szablon już jest pełny
             elif not self.q1("SELECT 1 FROM szablony WHERE tytul='Akty prawne i normy – pełna lista'"):
                 c.execute("INSERT INTO szablony(tytul,tresc,typy,domyslny) VALUES(?,?,?,0)",
                           ("Akty prawne i normy – pełna lista", pelna, "Ogólne (wszystkie pomiary)"))
             c.execute("INSERT INTO meta VALUES('normy_ogolne_v2','1')")
+        if not self.q1("SELECT 1 FROM meta WHERE klucz='normy_ogolne_v3'"):
+            pelna = next(t for tyt, r_, d_, t in NORMY_2026 if tyt == "Akty prawne i normy – ogólne")
+            zmieniono = False
+            for tyt in ("Akty prawne i normy – ogólne", "Akty prawne i normy – pełna lista"):
+                r = self.q1("SELECT id, tresc FROM szablony WHERE tytul=?", (tyt,))
+                if r and (r["tresc"] or "").strip() == NORMY_OGOLNE_2026_V2.strip():
+                    c.execute("UPDATE szablony SET tresc=? WHERE id=?", (pelna, r["id"])); zmieniono = True
+                elif r and (r["tresc"] or "").strip() == pelna.strip():
+                    zmieniono = True
+            if not zmieniono and not self.q1("SELECT 1 FROM szablony WHERE tytul='Akty prawne i normy – pełna lista'"):
+                c.execute("INSERT INTO szablony(tytul,tresc,typy,domyslny) VALUES(?,?,?,0)",
+                          ("Akty prawne i normy – pełna lista", pelna, "Ogólne (wszystkie pomiary)"))
+            # opisy badań – domyślne, bo drukują się tylko przy pomiarach, których dotyczą
+            for tyt, rodz, tresc in OPISY_BADAN:
+                if not self.q1("SELECT 1 FROM szablony WHERE tytul=?", (tyt,)):
+                    c.execute("INSERT INTO szablony(tytul,tresc,typy,domyslny) VALUES(?,?,?,1)", (tyt, tresc, rodz))
+            c.execute("INSERT INTO meta VALUES('normy_ogolne_v3','1')")
         if not self.q1("SELECT 1 FROM meta WHERE klucz='nazwy_v3'"):
             # ujednolicenie nazw: "S301B", "S201-B" -> "S301 B", "S201 B"; F&F po Legrandzie
             for z in self.q("SELECT id, nazwa FROM zabezpieczenia WHERE rodzaj='N'"):
@@ -2929,6 +3049,9 @@ class EdytorTekstu(QWidget):
 
 
 NAGLOWEK_USTEREK = "Pomiary z oceną negatywną:"
+NAGLOWEK_UWAG = "Wyniki wymagające uwagi:"
+KOLOR_NEG = "#C00000"      # ocena negatywna
+KOLOR_UWAGI = "#C65911"    # ocena pozytywna, ale z uwagą
 
 
 def powod_oceny(typ, params, d):
@@ -2980,7 +3103,10 @@ class PanelUwagi(QWidget):
         lay.addLayout(h)
         self.orz = EdytorTekstu(wysokosc=110); lay.addWidget(self.orz)
         h = QHBoxLayout(); h.addWidget(QLabel("<b>Uwagi do pomiarów</b>"))
-        h.addWidget(btn("Generuj uwagi z ocen „Nie”", self.generuj)); h.addStretch()
+        bg = btn("Generuj uwagi z pomiarów", self.generuj)
+        bg.setToolTip("Wypisuje pomiary z oceną negatywną (na czerwono) i pomiary z oceną „Tak”, które mają uwagę (na pomarańczowo).\n"
+                      "Ponowne kliknięcie podmienia wygenerowaną listę – Twój tekst nad nią zostaje.")
+        h.addWidget(bg); h.addStretch()
         lay.addLayout(h)
         self.uw = EdytorTekstu(); lay.addWidget(self.uw)
         dol = QHBoxLayout()
@@ -3042,12 +3168,12 @@ class PanelUwagi(QWidget):
             self.orz.ustaw(d.wybrane()[0]); self.ed.zmieniono()
 
     def generuj(self):
-        """Wypisuje pomiary z oceną negatywną (z wartością zmierzoną i dopuszczalną).
+        """Lista pomiarów z oceną negatywną (na czerwono) oraz pomiarów z oceną pozytywną, które mają uwagę (na pomarańczowo).
         Ponowne użycie podmienia wcześniej wygenerowaną część – tekst wpisany ręcznie powyżej zostaje."""
-        sekcje = []
+        neg, poz = [], []
         for w, sciezka in self.ed.wszystkie_tabele():
             typ = w["typ"]
-            n, lp = [], 0
+            n, p_, lp = [], [], 0
             akt_grupa = ""
             for r in w["wiersze"]:
                 if r["rodzaj"] == "G":
@@ -3057,27 +3183,31 @@ class PanelUwagi(QWidget):
                     continue
                 lp += 1
                 o = oblicz(typ, w["params"], r["dane"]).get("ocena")
-                if o not in OCENY_NEGATYWNE:
-                    continue
                 obw = (r["dane"].get("nazwa") or "").strip()
                 pelna_nazwa = f"{akt_grupa} – {obw}" if akt_grupa else obw
-                powod = powod_oceny(typ, w["params"], r["dane"])
                 uw_w = (r["dane"].get("uw") or "").strip()
-                n.append(f"- {lp}. {pelna_nazwa}" + (f": {powod}" if powod else "") + f" – ocena: {o}" + (f" ({uw_w})" if uw_w else ""))
+                if o in OCENY_NEGATYWNE:
+                    powod = powod_oceny(typ, w["params"], r["dane"])
+                    n.append(f"- {lp}. {pelna_nazwa}" + (f": {powod}" if powod else "") + f" – ocena: {o}" + (f" ({uw_w})" if uw_w else ""))
+                elif uw_w:
+                    p_.append(f"- {lp}. {pelna_nazwa}: {uw_w}" + (f" (ocena: {o})" if o else ""))
+            tyt = f'{sciezka}{typ} – {TYPY[typ]["tytul"]}'
             if n:
-                sekcje.append((f'{sciezka}{typ} – {TYPY[typ]["tytul"]}', n))
+                neg.append((tyt, n))
+            if p_:
+                poz.append((tyt, p_))
         doc = self.uw.tekst.document()
         from PySide6.QtGui import QTextCursor, QTextCharFormat
-        stary = doc.find(NAGLOWEK_USTEREK)
-        if not sekcje:
+        stary = doc.find(NAGLOWEK_UWAG)
+        if stary.isNull():
+            stary = doc.find(NAGLOWEK_USTEREK)  # lista z wersji 1.40
+        if not neg and not poz:
             if not stary.isNull():
                 stary.movePosition(QTextCursor.StartOfBlock)
-                if stary.block().previous().isValid() and not stary.block().previous().text().strip():
-                    stary.movePosition(QTextCursor.PreviousBlock)
                 stary.movePosition(QTextCursor.End, QTextCursor.KeepAnchor); stary.removeSelectedText()
-                QMessageBox.information(self, APP, "Brak pomiarów z oceną negatywną – usunięto wcześniej wygenerowaną listę.")
+                QMessageBox.information(self, APP, "Brak pomiarów z oceną negatywną i z uwagami – usunięto wcześniej wygenerowaną listę.")
             else:
-                QMessageBox.information(self, APP, "Brak pomiarów z oceną negatywną.")
+                QMessageBox.information(self, APP, "Brak pomiarów z oceną negatywną i pomiarów z uwagami.")
             return
         k = QTextCursor(doc)
         if not stary.isNull():
@@ -3087,13 +3217,22 @@ class PanelUwagi(QWidget):
             k.movePosition(QTextCursor.End)
             if doc.toPlainText().strip():
                 k.insertBlock(); k.insertBlock()
-        zwykly = QTextCharFormat(); zwykly.setFont(QFont("Arial", 9))
+        zwykly = QTextCharFormat(); zwykly.setFont(QFont("Arial", 9)); zwykly.setForeground(QBrush(QColor("black")))
         gruby = QTextCharFormat(zwykly); gruby.setFontWeight(QFont.Bold)
-        k.insertText(NAGLOWEK_USTEREK, gruby)
-        for tytul, linie in sekcje:
-            k.insertBlock(); k.insertText(tytul, gruby)
-            for l in linie:
-                k.insertBlock(); k.insertText(l, zwykly)
+        czerw = QTextCharFormat(zwykly); czerw.setForeground(QBrush(QColor(KOLOR_NEG)))
+        czerw_g = QTextCharFormat(czerw); czerw_g.setFontWeight(QFont.Bold)
+        pom = QTextCharFormat(zwykly); pom.setForeground(QBrush(QColor(KOLOR_UWAGI)))
+        pom_g = QTextCharFormat(pom); pom_g.setFontWeight(QFont.Bold)
+        k.insertText(NAGLOWEK_UWAG, gruby)
+        for naglowek, sekcje, f_z, f_g in (("Pomiary z oceną negatywną:", neg, czerw, czerw_g),
+                                           ("Pomiary z oceną pozytywną – z uwagami:", poz, pom, pom_g)):
+            if not sekcje:
+                continue
+            k.insertBlock(); k.insertText(naglowek, f_g)
+            for tytul, linie in sekcje:
+                k.insertBlock(); k.insertText(tytul, gruby)
+                for l in linie:
+                    k.insertBlock(); k.insertText(l, f_z)
         self.ed.zmieniono()
 
     def dodaj_wyk(self):
