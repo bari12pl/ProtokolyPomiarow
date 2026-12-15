@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.39"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.40"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -700,6 +700,55 @@ def rw_domyslne(typ):
     v = wczytaj_ustawienia().get("rw_" + typ)
     v = v if isinstance(v, (int, float)) else RW_START.get(typ, 10)
     return int(v) if float(v).is_integer() else v
+
+OPISY_KOLUMN = {
+    "Lp": "Liczba porządkowa", "nazwa": "Nazwa badanego obwodu", "typ": "Typ zabezpieczenia nadprądowego",
+    "In": "Prąd znamionowy zabezpieczenia", "Ia": "Prąd zapewniający samoczynne wyłączenie w wymaganym czasie",
+    "ta": "Maksymalny czas wyłączenia", "Zsz": "Zmierzona impedancja pętli zwarcia",
+    "Zs": "Dopuszczalna impedancja pętli zwarcia: Zs = U0 / (Wk · Ia)", "ocena": "Ocena wyniku pomiaru",
+    "uw": "Uwagi do pomiaru", "rodz": "Rodzaj wyłącznika (AC, A, F, B; S – selektywny)", "IA": "Zmierzony prąd zadziałania",
+    "tA": "Zmierzony czas zadziałania", "tAd": "Dopuszczalny czas zadziałania", "Ruz": "Zmierzona rezystancja uziemienia",
+    "kr": "Współczynnik sezonowych zmian rezystywności gruntu", "Ru": "Rezystancja uziemienia po przeliczeniu: Ru = Ruz · kr",
+    "ciag": "Ciągłość przewodów", "R": "Zmierzona rezystancja przewodu ochronnego / połączenia wyrównawczego",
+    "Rd": "Dopuszczalna rezystancja", "wynik": "Wynik oględzin",
+    ("RCD", "typ"): "Typ wyłącznika różnicowoprądowego", ("RCD", "In"): "Znamionowy prąd różnicowy IΔn",
+    ("ODGR", "Rw"): "Wymagana (dopuszczalna) rezystancja uziemienia", ("UZIOM", "Rw"): "Wymagana (dopuszczalna) rezystancja uziemienia",
+    ("OGL", "nazwa"): "Co sprawdzono podczas oględzin", ("POCHR", "nazwa"): "Nazwa obwodu lub elementu",
+}
+
+
+def opis_kolumny(typ, k, etykieta):
+    if (typ, k) in OPISY_KOLUMN:
+        return OPISY_KOLUMN[(typ, k)]
+    if k.startswith("RL") or k == "RN-PE":
+        return "Rezystancja izolacji " + k
+    if k == "Rw":
+        return "Minimalna wymagana rezystancja izolacji"
+    return OPISY_KOLUMN.get(k, etykieta)
+
+
+def naglowek_2_linie(etykieta):
+    return etykieta.replace(" [", "\n[")
+
+
+class DymkiNaglowkow(QObject):
+    """Dla wszystkich tabel w programie: dymek z pełną nazwą kolumny, gdy nagłówek nie ma własnego opisu."""
+    def eventFilter(self, obj, ev):
+        from PySide6.QtCore import QEvent
+        from PySide6.QtWidgets import QToolTip
+        if ev.type() == QEvent.ToolTip:
+            hv = obj.parent()
+            if isinstance(hv, QHeaderView) and hv.model() is not None:
+                poz = ev.pos()
+                i = hv.logicalIndexAt(poz.x() if hv.orientation() == Qt.Horizontal else poz.y())
+                if i >= 0:
+                    tip = hv.model().headerData(i, hv.orientation(), Qt.ToolTipRole)
+                    if not tip:
+                        tip = hv.model().headerData(i, hv.orientation(), Qt.DisplayRole)
+                    if tip:
+                        QToolTip.showText(ev.globalPos(), str(tip).replace("\n", " "), obj)
+                        return True
+        return False
 
 # ============================================================ POMOCNICZE WIDŻETY
 def q2s(qd):
@@ -2091,6 +2140,12 @@ class PanelTabeli(QWidget):
                 w_nazwa = min_nazwa
                 w_uw = min_uw
 
+            fmh = self.t.horizontalHeader().fontMetrics()
+            for c_idx in list(fixed_widths):
+                hi = self.t.horizontalHeaderItem(c_idx)
+                if hi:
+                    potrz = max(fmh.horizontalAdvance(x) for x in hi.text().split("\n")) + 16
+                    fixed_widths[c_idx] = max(fixed_widths[c_idx], potrz)
             for c_idx, cw in fixed_widths.items():
                 self.t.setColumnWidth(c_idx, cw)
             if idx_nazwa is not None:
@@ -2137,7 +2192,9 @@ class PanelTabeli(QWidget):
         self.t.blockSignals(True)
         self.t.clear()
         self.t.setColumnCount(len(kol) + 1)
-        self.t.setHorizontalHeaderLabels(["Lp"] + [k[1] for k in kol])
+        for j, (kk, et) in enumerate([("Lp", "Lp")] + [(k[0], k[1]) for k in kol]):
+            hi = QTableWidgetItem(naglowek_2_linie(et)); hi.setToolTip(opis_kolumny(typ, kk, et))
+            self.t.setHorizontalHeaderItem(j, hi)
         for j, (k, h, rodz) in enumerate(kol, 1):
             if rodz == "oc":
                 self.t.setItemDelegateForColumn(j, DelegatOceny(self.t))
@@ -2679,6 +2736,184 @@ class PanelTabeli(QWidget):
             self.wypelnij(); self.t.setCurrentCell(j, self.t.currentColumn()); self.ed.zmieniono()
 
 
+def jest_html(t):
+    return bool(t) and t.lstrip().lower().startswith(("<!doctype html", "<html"))
+
+
+def html_do_wydruku(t):
+    """Treść pola (zwykły tekst albo HTML z edytora) jako fragment HTML do wydruku – z zachowaniem czcionek i kolorów."""
+    if not (t or "").strip():
+        return ""
+    if not jest_html(t):
+        return e(t).replace("\n", "<br>")
+    m = re.search(r"<body[^>]*>(.*)</body>", t, re.S | re.I)
+    srodek = m.group(1) if m else t
+    # pomiń domyślne marginesy akapitów z edytora (-qt-…) – zostaw style tekstu
+    srodek = re.sub(r"-qt-[a-z-]+:[^;\"]*;?", "", srodek)
+    return srodek
+
+
+class EdytorTekstu(QWidget):
+    """Pole tekstowe z paskiem formatowania: czcionka, wielkość, pogrubienie, kursywa, podkreślenie, kolor, wyrównanie, lista."""
+    def __init__(self, wysokosc=None):
+        super().__init__()
+        from PySide6.QtWidgets import QFontComboBox
+        from PySide6.QtGui import QTextCharFormat, QTextListFormat
+        self._QTextCharFormat, self._QTextListFormat = QTextCharFormat, QTextListFormat
+        lay = QVBoxLayout(self); lay.setContentsMargins(0, 0, 0, 0); lay.setSpacing(2)
+        tb = QToolBar(); tb.setIconSize(QSize(16, 16))
+        tb.setStyleSheet("QToolBar{border:0; spacing:2px} QToolButton{padding:2px 6px}")
+        self.f_nazwa = QFontComboBox(); self.f_nazwa.setMaximumWidth(190); self.f_nazwa.setToolTip("Czcionka")
+        self.f_nazwa.setCurrentFont(QFont("Arial"))
+        self.f_wielk = QComboBox(); self.f_wielk.setEditable(True); self.f_wielk.setMaximumWidth(60); self.f_wielk.setToolTip("Wielkość czcionki")
+        self.f_wielk.addItems([str(x) for x in (7, 8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28)]); self.f_wielk.setCurrentText("9")
+        tb.addWidget(self.f_nazwa); tb.addWidget(self.f_wielk); tb.addSeparator()
+
+        def akcja(tekst, podp, slot, styl=None, spr=True):
+            a = QAction(tekst, self); a.setToolTip(podp); a.setCheckable(spr); a.triggered.connect(slot)
+            if styl:
+                f = a.font(); styl(f); a.setFont(f)
+            tb.addAction(a); return a
+        self.a_b = akcja("B", "Pogrubienie (Ctrl+B)", self.pogrub, lambda f: f.setBold(True))
+        self.a_i = akcja("I", "Kursywa (Ctrl+I)", self.kursywa, lambda f: f.setItalic(True))
+        self.a_u = akcja("U", "Podkreślenie (Ctrl+U)", self.podkresl, lambda f: f.setUnderline(True))
+        self.a_b.setShortcut(QKeySequence("Ctrl+B")); self.a_i.setShortcut(QKeySequence("Ctrl+I")); self.a_u.setShortcut(QKeySequence("Ctrl+U"))
+        for a in (self.a_b, self.a_i, self.a_u):
+            a.setShortcutContext(Qt.WidgetWithChildrenShortcut)
+        tb.addSeparator()
+        akcja("Kolor", "Kolor tekstu", self.kolor, spr=False)
+        akcja("Czarny", "Przywróć czarny kolor", lambda: self._ustaw_kolor(QColor("black")), spr=False)
+        tb.addSeparator()
+        akcja("⯇", "Wyrównaj do lewej", lambda: self.tekst.setAlignment(Qt.AlignLeft), spr=False)
+        akcja("≡", "Wyśrodkuj", lambda: self.tekst.setAlignment(Qt.AlignHCenter), spr=False)
+        akcja("⯈", "Wyrównaj do prawej", lambda: self.tekst.setAlignment(Qt.AlignRight), spr=False)
+        akcja("•", "Lista z punktorami", self.lista, spr=False)
+        akcja("Wyczyść format", "Usuń formatowanie zaznaczonego tekstu", self.wyczysc, spr=False)
+        lay.addWidget(tb)
+        self.tekst = QTextEdit(); self.tekst.setAcceptRichText(True)
+        self.tekst.document().setDefaultFont(QFont("Arial", 9))
+        if wysokosc:
+            self.tekst.setMaximumHeight(wysokosc)
+        lay.addWidget(self.tekst)
+        self.textChanged = self.tekst.textChanged
+        self.f_nazwa.currentFontChanged.connect(lambda f: self._scal(lambda fm: fm.setFontFamilies([f.family()])))
+        self.f_wielk.currentTextChanged.connect(self._wielkosc)
+        self.tekst.currentCharFormatChanged.connect(self._pokaz_format)
+
+    def _scal(self, zmiana):
+        fm = self._QTextCharFormat(); zmiana(fm)
+        self.tekst.mergeCurrentCharFormat(fm); self.tekst.setFocus()
+
+    def _wielkosc(self, t):
+        v = num(t)
+        if v and v > 0:
+            self._scal(lambda fm: fm.setFontPointSize(v))
+
+    def pogrub(self):
+        self._scal(lambda fm: fm.setFontWeight(QFont.Bold if self.a_b.isChecked() else QFont.Normal))
+
+    def kursywa(self):
+        self._scal(lambda fm: fm.setFontItalic(self.a_i.isChecked()))
+
+    def podkresl(self):
+        self._scal(lambda fm: fm.setFontUnderline(self.a_u.isChecked()))
+
+    def kolor(self):
+        from PySide6.QtWidgets import QColorDialog
+        c = QColorDialog.getColor(self.tekst.textColor(), self, "Kolor tekstu")
+        if c.isValid():
+            self._ustaw_kolor(c)
+
+    def _ustaw_kolor(self, c):
+        self._scal(lambda fm: fm.setForeground(QBrush(c)))
+
+    def lista(self):
+        k = self.tekst.textCursor()
+        if k.currentList():
+            fmt_b = k.blockFormat(); fmt_b.setIndent(0); k.setBlockFormat(fmt_b)
+            k.currentList().remove(k.block())
+        else:
+            k.createList(self._QTextListFormat.ListDisc)
+
+    def wyczysc(self):
+        k = self.tekst.textCursor()
+        fm = self._QTextCharFormat(); fm.setFont(QFont("Arial", 9))
+        k.setCharFormat(fm); self.tekst.setCurrentCharFormat(fm)
+
+    def _pokaz_format(self, fm):
+        for w in (self.f_nazwa, self.f_wielk):
+            w.blockSignals(True)
+        fam = fm.fontFamilies() if hasattr(fm, "fontFamilies") else None
+        if fam:
+            self.f_nazwa.setCurrentFont(QFont(fam[0] if isinstance(fam, (list, tuple)) else str(fam)))
+        if fm.fontPointSize() > 0:
+            self.f_wielk.setCurrentText(fmt(fm.fontPointSize()))
+        for w in (self.f_nazwa, self.f_wielk):
+            w.blockSignals(False)
+        self.a_b.setChecked(fm.fontWeight() >= QFont.Bold)
+        self.a_i.setChecked(fm.fontItalic()); self.a_u.setChecked(fm.fontUnderline())
+
+    # --- wartość pola
+    def ustaw(self, t):
+        self.tekst.blockSignals(True)
+        if jest_html(t):
+            self.tekst.setHtml(t)
+        else:
+            self.tekst.setPlainText(t or "")
+        self.tekst.blockSignals(False)
+
+    def wartosc(self):
+        if not self.tekst.toPlainText().strip():
+            return ""
+        return self.tekst.toHtml()
+
+    def toPlainText(self):
+        return self.tekst.toPlainText()
+
+
+NAGLOWEK_USTEREK = "Pomiary z oceną negatywną:"
+
+
+def powod_oceny(typ, params, d):
+    """Krótki opis, dlaczego pomiar ma ocenę negatywną (wartość zmierzona i dopuszczalna)."""
+    p = params or {}
+    if typ == "SWZ":
+        z, zs = num(d.get("Zsz")), d.get("Zs")
+        if z is not None and zs is not None and z > zs:
+            return f"Zsz = {fmt(z)} Ω > Zs = {fmt(zs)} Ω"
+    elif typ.startswith("RI-"):
+        rw = d.get("Rw")
+        pom = [(k[0], num(d.get(k[0]))) for k in TYPY[typ]["kol"] if k[2] == "n" and num(d.get(k[0])) is not None]
+        if pom and rw is not None:
+            k, v = min(pom, key=lambda x: x[1])
+            if v < rw:
+                return f"{k} = {fmt(v)} MΩ < Rw = {fmt(rw)} MΩ"
+    elif typ == "RCD":
+        cz = []
+        i_n, ia, ta = num(d.get("In")), num(d.get("IA")), num(d.get("tA"))
+        if i_n is not None and ia is not None and not (0.5 * i_n <= ia <= i_n):
+            cz.append(f"IA = {fmt(ia)} mA (wymagane {fmt(0.5 * i_n)}–{fmt(i_n)} mA)")
+        if ta is not None and d.get("tAd") is not None and ta > d["tAd"]:
+            cz.append(f"tA = {fmt(ta)} ms > {fmt(d['tAd'])} ms")
+        return ", ".join(cz)
+    elif typ in ("ODGR", "UZIOM"):
+        cz = []
+        ru, rw = d.get("Ru"), num(d.get("Rw"))
+        if ru is not None and rw is not None and ru > rw:
+            cz.append(f"Ru = {fmt(ru)} Ω > Rw = {fmt(rw)} Ω")
+        if typ == "ODGR" and d.get("ciag") == "Nie":
+            cz.append("brak ciągłości")
+        return ", ".join(cz)
+    elif typ == "POCHR":
+        r, rd = num(d.get("R")), num(d.get("Rd"))
+        if r is not None and rd is not None and r > rd:
+            return f"R = {fmt(r)} Ω > R dop. = {fmt(rd)} Ω"
+    elif typ == "OGL":
+        if d.get("wynik") == "Nie":
+            return "wynik oględzin: Nie"
+    return ""
+
+
 class PanelUwagi(QWidget):
     def __init__(self, ed):
         super().__init__()
@@ -2686,11 +2921,11 @@ class PanelUwagi(QWidget):
         lay = QVBoxLayout(self)
         h = QHBoxLayout(); h.addWidget(QLabel("<b>Orzeczenie</b>")); h.addWidget(btn("Wybierz z listy…", self.wybierz_orz)); h.addStretch()
         lay.addLayout(h)
-        self.orz = QPlainTextEdit(); self.orz.setMaximumHeight(90); lay.addWidget(self.orz)
+        self.orz = EdytorTekstu(wysokosc=110); lay.addWidget(self.orz)
         h = QHBoxLayout(); h.addWidget(QLabel("<b>Uwagi do pomiarów</b>"))
         h.addWidget(btn("Generuj uwagi z ocen „Nie”", self.generuj)); h.addStretch()
         lay.addLayout(h)
-        self.uw = QPlainTextEdit(); lay.addWidget(self.uw)
+        self.uw = EdytorTekstu(); lay.addWidget(self.uw)
         dol = QHBoxLayout()
         g = QGroupBox("Data następnych badań"); gl = QFormLayout(g)
         self.nast = QDateEdit(); self.nast.setCalendarPopup(True); self.nast.setDisplayFormat("dd.MM.yyyy")
@@ -2710,7 +2945,7 @@ class PanelUwagi(QWidget):
         self.nast.dateChanged.connect(ed.zmieniono)
 
     def laduj(self, p):
-        self.orz.setPlainText(p["orzeczenie"] or ""); self.uw.setPlainText(p["uwagi"] or "")
+        self.orz.ustaw(p["orzeczenie"] or ""); self.uw.ustaw(p["uwagi"] or "")
         if p["nastepne"]:
             self.nast.setDate(s2q(p["nastepne"]))
         else:
@@ -2747,9 +2982,11 @@ class PanelUwagi(QWidget):
             return [(x["tekst"], (x["tekst"],)) for x in self.ed.db.q("SELECT * FROM orzeczenia ORDER BY id")]
         d = Wybor(self, "Orzeczenia", ["Opis"], [(r["tekst"], (r["tekst"],)) for r in rows], dodaj)
         if d.exec() and d.wybrane():
-            self.orz.setPlainText(d.wybrane()[0])
+            self.orz.ustaw(d.wybrane()[0]); self.ed.zmieniono()
 
     def generuj(self):
+        """Wypisuje pomiary z oceną negatywną (z wartością zmierzoną i dopuszczalną).
+        Ponowne użycie podmienia wcześniej wygenerowaną część – tekst wpisany ręcznie powyżej zostaje."""
         sekcje = []
         for w, sciezka in self.ed.wszystkie_tabele():
             typ = w["typ"]
@@ -2763,22 +3000,44 @@ class PanelUwagi(QWidget):
                     continue
                 lp += 1
                 o = oblicz(typ, w["params"], r["dane"]).get("ocena")
+                if o not in OCENY_NEGATYWNE:
+                    continue
+                obw = (r["dane"].get("nazwa") or "").strip()
+                pelna_nazwa = f"{akt_grupa} – {obw}" if akt_grupa else obw
+                powod = powod_oceny(typ, w["params"], r["dane"])
                 uw_w = (r["dane"].get("uw") or "").strip()
-                if o in OCENY_NEGATYWNE or uw_w:
-                    obw = (r["dane"].get("nazwa") or "").strip()
-                    pelna_nazwa = f"{akt_grupa} – {obw}" if akt_grupa else obw
-                    dop = f" ({uw_w})" if uw_w else ""
-                    n.append(f"- {lp}. {pelna_nazwa}, ocena: {o or '-'}{dop}")
+                n.append(f"- {lp}. {pelna_nazwa}" + (f": {powod}" if powod else "") + f" – ocena: {o}" + (f" ({uw_w})" if uw_w else ""))
             if n:
-                sekcje.append(f'{sciezka}{typ} – {TYPY[typ]["tytul"]}\n' + "\n".join(n))
+                sekcje.append((f'{sciezka}{typ} – {TYPY[typ]["tytul"]}', n))
+        doc = self.uw.tekst.document()
+        from PySide6.QtGui import QTextCursor, QTextCharFormat
+        stary = doc.find(NAGLOWEK_USTEREK)
         if not sekcje:
-            QMessageBox.information(self, APP, "Brak pomiarów z oceną negatywną lub uwagami."); return
-        tekst = "\n\n".join(sekcje)
-        if self.uw.toPlainText().strip():
-            if not pytaj(self, "Dopisać wygenerowane uwagi na końcu istniejących? (Nie = zastąp)"):
-                self.uw.setPlainText(tekst); return
-            tekst = self.uw.toPlainText().rstrip() + "\n\n" + tekst
-        self.uw.setPlainText(tekst)
+            if not stary.isNull():
+                stary.movePosition(QTextCursor.StartOfBlock)
+                if stary.block().previous().isValid() and not stary.block().previous().text().strip():
+                    stary.movePosition(QTextCursor.PreviousBlock)
+                stary.movePosition(QTextCursor.End, QTextCursor.KeepAnchor); stary.removeSelectedText()
+                QMessageBox.information(self, APP, "Brak pomiarów z oceną negatywną – usunięto wcześniej wygenerowaną listę.")
+            else:
+                QMessageBox.information(self, APP, "Brak pomiarów z oceną negatywną.")
+            return
+        k = QTextCursor(doc)
+        if not stary.isNull():
+            k = stary; k.movePosition(QTextCursor.StartOfBlock)
+            k.movePosition(QTextCursor.End, QTextCursor.KeepAnchor); k.removeSelectedText()
+        else:
+            k.movePosition(QTextCursor.End)
+            if doc.toPlainText().strip():
+                k.insertBlock(); k.insertBlock()
+        zwykly = QTextCharFormat(); zwykly.setFont(QFont("Arial", 9))
+        gruby = QTextCharFormat(zwykly); gruby.setFontWeight(QFont.Bold)
+        k.insertText(NAGLOWEK_USTEREK, gruby)
+        for tytul, linie in sekcje:
+            k.insertBlock(); k.insertText(tytul, gruby)
+            for l in linie:
+                k.insertBlock(); k.insertText(l, zwykly)
+        self.ed.zmieniono()
 
     def dodaj_wyk(self):
         rows = self.ed.db.q("SELECT * FROM wykonawcy WHERE aktywny=1 ORDER BY nazwisko")
@@ -2801,7 +3060,7 @@ class PanelUwagi(QWidget):
     def zapisz(self, pid):
         db = self.ed.db
         db.c.execute("UPDATE protokoly SET orzeczenie=?,uwagi=?,nastepne=? WHERE id=?",
-                     (self.orz.toPlainText(), self.uw.toPlainText(), q2s(self.nast.date()), pid))
+                     (self.orz.wartosc(), self.uw.wartosc(), q2s(self.nast.date()), pid))
         db.c.execute("DELETE FROM prot_wykonawcy WHERE prot_id=?", (pid,))
         for i, w in enumerate(self.wyk):
             db.c.execute("INSERT INTO prot_wykonawcy VALUES(?,?,?)", (pid, w, i))
@@ -3971,9 +4230,9 @@ def html_protokolu(db, pid, strony=None):
         h.append('<h3>Przyrządy pomiarowe</h3><table class="t" width="100%" cellspacing="0"><tr><th>Typ</th><th>Nazwa miernika</th><th>Numer seryjny</th></tr>' +
                  "".join(f'<tr><td>{e(m["typ"])}</td><td>{e(m["nazwa"])}</td><td>{e(m["numer"])}</td></tr>' for m in mier) + "</table>")
     h.append(f"<h2>{A('uw')}2. Uwagi oraz wnioski</h2>")
-    h.append(f'<p><b>Orzeczenie:</b> {e(p["orzeczenie"])}</p>')
+    h.append("<p><b>Orzeczenie:</b></p>" + (html_do_wydruku(p["orzeczenie"]) if jest_html(p["orzeczenie"]) else "<p>" + html_do_wydruku(p["orzeczenie"]) + "</p>"))
     if (p["uwagi"] or "").strip():
-        h.append("<p><b>Uwagi do pomiarów:</b><br>" + e(p["uwagi"]).replace("\n", "<br>") + "</p>")
+        h.append("<p><b>Uwagi do pomiarów:</b></p>" + (html_do_wydruku(p["uwagi"]) if jest_html(p["uwagi"]) else "<p>" + html_do_wydruku(p["uwagi"]) + "</p>"))
     h.append(f'<p><b>Data następnych badań:</b> nie później niż {e(fmt_data(p["nastepne"]))}</p>')
     h.append("<p><b>Wykonawcy pomiarów:</b> " + ", ".join(e(x) for x in wyk) + "</p>")
     if pieczatki:
@@ -4925,6 +5184,8 @@ def main():
     ik = os.path.join(getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__))), "ikona.ico")
     if os.path.exists(ik):
         app.setWindowIcon(QIcon(ik))
+    app._dymki = DymkiNaglowkow()
+    app.installEventFilter(app._dymki)
     w = Glowne(); w.show()
     sys.exit(app.exec())
 
