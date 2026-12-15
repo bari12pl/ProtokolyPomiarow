@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.33"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.34"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -1736,7 +1736,12 @@ class PanelNaglowek(QWidget):
         h = QHBoxLayout(); h.addWidget(btn("Dodaj wybrane…", self.dodaj_mierniki, QStyle.SP_FileIcon))
         h.addWidget(btn("Usuń", self.usun_miernik, QStyle.SP_TrashIcon)); h.addStretch(); gl.addLayout(h)
         self.tm = QTableWidget(0, 4); self.tm.setHorizontalHeaderLabels(["Typ", "Nazwa miernika", "Numer seryjny", "Wzorcowanie do"])
-        self.tm.horizontalHeader().setSectionResizeMode(1, QHeaderView.Stretch)
+        hdr_m = self.tm.horizontalHeader()
+        hdr_m.setSectionResizeMode(QHeaderView.Interactive)
+        hdr_m.setSectionResizeMode(0, QHeaderView.Stretch)
+        hdr_m.setSectionResizeMode(1, QHeaderView.Stretch)
+        self.tm.setColumnWidth(2, 150)
+        self.tm.setColumnWidth(3, 130)
         self.tm.setSelectionBehavior(QAbstractItemView.SelectRows); self.tm.setEditTriggers(QAbstractItemView.NoEditTriggers)
         gl.addWidget(self.tm)
         lay.addWidget(g)
@@ -4713,16 +4718,74 @@ class ListaProtokolow(QWidget):
         self.t = QTableWidget(0, len(self.KOL))
         self.t.setHorizontalHeaderLabels([k[1] for k in self.KOL])
         self.t.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
-        self.t.horizontalHeader().setStretchLastSection(True)
-        for j, w in enumerate([90, 95, 80, 150, 140, 220, 200]):
-            self.t.setColumnWidth(j, w)
+        self.t.horizontalHeader().setStretchLastSection(False)
+        self.t.horizontalHeader().setMinimumSectionSize(50)
+        self._dopasowuje_kol = False
+        self._reczna_szer = False
+        self._ost_szer_widoku = 0
+        self.t.horizontalHeader().sectionResized.connect(self._on_section_resized)
         self.t.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.t.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.t.setSortingEnabled(True)
         self.t.doubleClicked.connect(self.edytuj)
-        lay.addWidget(self.t)
+        lay.addWidget(self.t, 1)
         self.info = QLabel(); lay.addWidget(self.info)
         self.odswiez()
+        QTimer.singleShot(0, lambda: self._dopasuj_kolumny(False))
+
+    def _on_section_resized(self, idx, old_w, new_w):
+        if not self._dopasowuje_kol:
+            self._reczna_szer = True
+
+    def _dopasuj_kolumny(self, z_resize=False):
+        if self._dopasowuje_kol:
+            return
+        avail = self.t.viewport().width()
+        if avail <= 100:
+            return
+        self._dopasowuje_kol = True
+        try:
+            # Indeksy: 0:Numer, 1:Data, 2:Status, 3:Rodzaj, 4:Utworzył, 5:Zleceniodawca, 6:Obiekt, 7:Lokalizacja
+            if z_resize and self._reczna_szer and self._ost_szer_widoku > 0:
+                delta = avail - self._ost_szer_widoku
+                if delta != 0:
+                    d5 = int(round(delta * 0.36))
+                    d6 = int(round(delta * 0.32))
+                    d7 = delta - d5 - d6
+                    self.t.setColumnWidth(5, max(120, self.t.columnWidth(5) + d5))
+                    self.t.setColumnWidth(6, max(110, self.t.columnWidth(6) + d6))
+                    self.t.setColumnWidth(7, max(110, self.t.columnWidth(7) + d7))
+                self._ost_szer_widoku = avail
+                return
+
+            stale = {0: 85, 1: 92, 2: 80, 3: 145, 4: 130}
+            min_5, min_6, min_7 = 160, 150, 150
+            suma_min = sum(stale.values()) + min_5 + min_6 + min_7
+            if avail > suma_min:
+                extra = avail - suma_min
+                e5 = int(round(extra * 0.36))
+                e6 = int(round(extra * 0.32))
+                e7 = extra - e5 - e6
+                w5, w6, w7 = min_5 + e5, min_6 + e6, min_7 + e7
+            else:
+                w5, w6, w7 = min_5, min_6, min_7
+
+            for c_idx, cw in stale.items():
+                self.t.setColumnWidth(c_idx, cw)
+            self.t.setColumnWidth(5, w5)
+            self.t.setColumnWidth(6, w6)
+            self.t.setColumnWidth(7, w7)
+            self._ost_szer_widoku = avail
+        finally:
+            self._dopasowuje_kol = False
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self._dopasuj_kolumny(z_resize=True)
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        QTimer.singleShot(0, lambda: self._dopasuj_kolumny(False))
 
     def odswiez(self):
         self.t.setSortingEnabled(False)
