@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.40"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.41"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -134,6 +134,59 @@ RODZ_DOK = [("Ogólne (wszystkie pomiary)", ""),
 
 def kody_dok(etykieta):
     return [k for k in dict(RODZ_DOK).get(etykieta or "", "").split(",") if k]
+
+
+def _klucz_pozycji(linia):
+    """Klucz pozycji z listy norm – ten sam dla „PN-EN 61557-3 … Część 3” i „PN-EN 61557-3 Część 3: …” (rok pomijany)."""
+    t = linia.strip().lstrip("-–•").strip()
+    m = re.match(r"(PN(?:-[A-Z]+)+(?: IEC)? ?[\d]+(?:-[\d]+)*)", t)
+    if m:
+        return m.group(1).replace(" ", "")
+    return re.sub(r"\s+", " ", t.lower())[:90]
+
+
+def dokumenty_do_druku(dok, typy_w_protokole):
+    """Dla każdego dokumentu: (dokument, treść do druku albo None, powód pominięcia).
+    Pomija dokumenty dla pomiarów, których nie ma w protokole, i pozycje, które już wydrukował wcześniejszy dokument."""
+    byly = set()
+    wynik = []
+    for d in dok:
+        d = dict(d)
+        kody = kody_dok(d.get("typy"))
+        if kody and not any(t.startswith(k) for t in typy_w_protokole for k in kody):
+            wynik.append((d, None, "brak takiego pomiaru w protokole")); continue
+        tresc = d.get("tresc") or ""
+        if tresc.startswith(d.get("tytul") or "\0"):
+            tresc = tresc[len(d["tytul"]):].lstrip()
+        bloki, blok = [], []
+        for l in tresc.split("\n"):
+            if not l.strip():
+                if blok:
+                    bloki.append(blok); blok = []
+            else:
+                blok.append(l)
+        if blok:
+            bloki.append(blok)
+        jest_lista = any(l.lstrip().startswith(("-", "–", "•")) for b in bloki for l in b)
+        if not jest_lista:  # zwykły tekst (np. własny dokument) – drukuj w całości
+            wynik.append((d, tresc, "")); continue
+        nowe_bloki, dodane = [], set()
+        for b in bloki:
+            nb = []
+            for l in b:
+                if l.lstrip().startswith(("-", "–", "•")):
+                    k = _klucz_pozycji(l)
+                    if k in byly or k in dodane:
+                        continue
+                    dodane.add(k)
+                nb.append(l)
+            if any(l.lstrip().startswith(("-", "–", "•")) for l in nb):
+                nowe_bloki.append(nb)
+        byly |= dodane
+        if not nowe_bloki:
+            wynik.append((d, None, "wszystkie pozycje są już w dokumencie wyżej")); continue
+        wynik.append((d, "\n\n".join("\n".join(b) for b in nowe_bloki), ""))
+    return wynik
 
 
 NORMY_2026 = [
@@ -736,6 +789,10 @@ class DymkiNaglowkow(QObject):
     def eventFilter(self, obj, ev):
         from PySide6.QtCore import QEvent
         from PySide6.QtWidgets import QToolTip
+        if ev.type() == QEvent.Wheel:
+            from PySide6.QtWidgets import QAbstractSpinBox
+            if isinstance(obj, (QComboBox, QAbstractSpinBox)) and not obj.hasFocus():
+                ev.ignore(); return True
         if ev.type() == QEvent.ToolTip:
             hv = obj.parent()
             if isinstance(hv, QHeaderView) and hv.model() is not None:
@@ -3142,6 +3199,7 @@ class PanelDokumenty(QWidget):
         h = QHBoxLayout()
         h.addWidget(btn("W górę", lambda: self.przesun(-1), QStyle.SP_ArrowUp)); h.addWidget(btn("W dół", lambda: self.przesun(1), QStyle.SP_ArrowDown))
         h.addWidget(btn("Zapisz jako szablon", self.jako_szablon))
+        h.addWidget(btn("Odśwież z szablonu", self.odswiez_z_szablonu, QStyle.SP_BrowserReload))
         h.addWidget(btn("Domyślne dla nowych protokołów…", self.domyslne))
         h.addStretch()
         lay.addLayout(h)
@@ -3153,6 +3211,8 @@ class PanelDokumenty(QWidget):
         self.rodz = QComboBox(); self.rodz.addItems([r for r, _ in RODZ_DOK])
         pl.addWidget(QLabel("Tytuł")); pl.addWidget(self.tyt)
         pl.addWidget(QLabel("Dotyczy pomiarów")); pl.addWidget(self.rodz)
+        pl.addWidget(QLabel("<i>Dokument dla danego pomiaru drukuje się tylko, gdy ten pomiar jest w protokole. "
+                            "Pozycja, która jest już w dokumencie wyżej, nie drukuje się drugi raz.</i>"))
         pl.addWidget(QLabel("Treść (gdzie się drukuje – ustawisz w „Opcje wydruku…”)")); pl.addWidget(self.tres)
         sp.addWidget(p); sp.setSizes([280, 720])
         lay.addWidget(sp)
@@ -3166,10 +3226,36 @@ class PanelDokumenty(QWidget):
                     for r in self.ed.db.q("SELECT * FROM prot_dokumenty WHERE prot_id=? ORDER BY poz", (pid,))]
         self.odswiez()
 
+    def _typy_w_protokole(self):
+        if not hasattr(self.ed, "korzen"):
+            return set()
+        return {t["typ"] for t, _ in self.ed.wszystkie_tabele() if any(r["rodzaj"] == "P" for r in t["wiersze"])}
+
+    def _etykiety(self):
+        """Tytuł + czego dotyczy; wyszarzone, jeśli dokument nie wydrukuje się (i dlaczego)."""
+        stan = dokumenty_do_druku(self.dok, self._typy_w_protokole())
+        for i, (d, tr, powod) in enumerate(stan):
+            it = self.lista.item(i)
+            if it is None:
+                continue
+            kody = kody_dok(self.dok[i].get("typy"))
+            tekst = self.dok[i]["tytul"] + (f"   [{', '.join(k.rstrip('-') for k in kody)}]" if kody else "   [ogólne]")
+            if tr is None:
+                tekst += f"   – nie drukuje się: {powod}"
+                it.setForeground(QBrush(QColor("#999")))
+            else:
+                it.setForeground(QBrush(QColor("black")))
+            it.setText(tekst)
+
+    def showEvent(self, ev):
+        super().showEvent(ev)
+        self._etykiety()
+
     def odswiez(self, wybierz=0):
         self.lista.blockSignals(True); self.lista.clear()
         for d in self.dok:
             self.lista.addItem(d["tytul"])
+        self._etykiety()
         self.lista.blockSignals(False)
         self.akt = -1
         if self.dok:
@@ -3191,7 +3277,7 @@ class PanelDokumenty(QWidget):
         if 0 <= self.akt < len(self.dok):
             d = self.dok[self.akt]
             d["tytul"] = self.tyt.text(); d["tresc"] = self.tres.toPlainText(); d["typy"] = self.rodz.currentText()
-            self.lista.item(self.akt).setText(self.tyt.text()); self.ed.zmieniono()
+            self._etykiety(); self.ed.zmieniono()
 
     def _dodaj(self, nowe):
         if nowe:
@@ -3210,7 +3296,7 @@ class PanelDokumenty(QWidget):
 
     def dobierz(self):
         """Dodaje szablony norm dla rodzajów pomiarów, które są w protokole (bez powtórzeń)."""
-        typy = {t["typ"] for t, _ in self.ed.wszystkie_tabele() if any(r["rodzaj"] == "P" for r in t["wiersze"])}
+        typy = self._typy_w_protokole()
         mam = {d["tytul"] for d in self.dok}
         nowe = []
         for r in self.ed.db.q("SELECT * FROM szablony ORDER BY id"):
@@ -3218,10 +3304,29 @@ class PanelDokumenty(QWidget):
             if r["tytul"] in mam:
                 continue
             if (not k and r["domyslny"]) or any(t.startswith(x) for t in typy for x in k):
-                nowe.append(dict(tytul=r["tytul"], tresc=r["tresc"], typy=r["typy"] or ""))
+                kand = dict(tytul=r["tytul"], tresc=r["tresc"], typy=r["typy"] or "")
+                # pomiń, jeśli wszystkie jego pozycje są już w dokumentach protokołu (np. w pełnej liście ogólnej)
+                if dokumenty_do_druku(self.dok + nowe + [kand], typy)[-1][1] is None:
+                    continue
+                nowe.append(kand)
         if not nowe:
-            QMessageBox.information(self, APP, "Wszystkie pasujące normy są już dodane (albo w protokole nie ma jeszcze wyników)."); return
+            QMessageBox.information(self, APP, "Nic do dodania – pasujące normy są już w dokumentach tego protokołu "
+                                    "(albo w protokole nie ma jeszcze wyników)."); return
         self._dodaj(nowe)
+
+    def odswiez_z_szablonu(self):
+        i = self.lista.currentRow()
+        if i < 0:
+            return
+        d = self.dok[i]
+        r = self.ed.db.q1("SELECT * FROM szablony WHERE tytul=?", (d["tytul"],))
+        if not r:
+            QMessageBox.information(self, APP, f"W Kartoteki → Szablony nie ma szablonu o nazwie „{d['tytul']}”."); return
+        if (r["tresc"] or "") == (d["tresc"] or "") and (r["typy"] or "") == (d.get("typy") or ""):
+            QMessageBox.information(self, APP, "Ten dokument jest już taki sam jak szablon."); return
+        if pytaj(self, f"Podmienić treść dokumentu „{d['tytul']}” na aktualną z szablonu?"):
+            d["tresc"], d["typy"] = r["tresc"] or "", r["typy"] or ""
+            self.odswiez(i); self.ed.zmieniono()
 
     def z_pliku(self):
         p, _ = QFileDialog.getOpenFileName(self, "Wybierz plik z treścią", os.path.expanduser("~"), "Tekst lub Word (*.txt *.docx)")
@@ -4127,7 +4232,7 @@ def html_protokolu(db, pid, strony=None):
     pieczatki = "".join(f'<img src="pieczatka_{r["id"]}" width="190">&nbsp;&nbsp;&nbsp;' for r in wyk_r if r["ma"]) \
         if opcje_druku(db.q1("SELECT opcje_druku FROM protokoly WHERE id=?", (pid,)))["pieczatki"] else ""
     mier = db.q("""SELECT m.* FROM prot_mierniki p JOIN mierniki m ON m.id=p.miernik_id WHERE p.prot_id=? ORDER BY p.poz""", (pid,))
-    dok = db.q("SELECT * FROM prot_dokumenty WHERE prot_id=? ORDER BY poz", (pid,))
+    dok = [dict(d, tresc=tr) for d, tr, _ in dokumenty_do_druku(db.q("SELECT * FROM prot_dokumenty WHERE prot_id=? ORDER BY poz", (pid,)), typy_uzyte) if tr is not None]
     css = """<style>
       body{font-family:Arial; font-size:9.5pt}
       h1{font-size:22pt; text-align:center; margin:0}
