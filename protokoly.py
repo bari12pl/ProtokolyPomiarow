@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.34"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.35"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -493,7 +493,7 @@ TYPY = {
     "RI-TNS": dict(
         skrot="RI-TNS", tytul="Badanie stanu rezystancji izolacji w obwodach instalacji elektrycznej TNS",
         params=[("ukl", "Układ sieci", ["TNS", "TNC", "TNCS", "TT", "IT"], "TNS"), ("T", "T [°C]", None, "20"),
-                ("Up", "Uprób [V]", ["250", "500", "1000"], "500")],
+                ("Up", "Uprób [V]", ["50", "100", "250", "500", "1000", "2500", "5000"], "500")],
         kol=[("nazwa", "Nazwa obwodu", "obw")] + [(k, k + " [MΩ]", "n") for k in
              ["RL1-L2", "RL2-L3", "RL3-L1", "RL1-PE", "RL2-PE", "RL3-PE", "RL1-N", "RL2-N", "RL3-N", "RN-PE"]] +
             [("Rw", "Rw [MΩ]", "c"), ("ocena", "Ocena", "c"), ("uw", "Uwagi", "t")],
@@ -503,7 +503,7 @@ TYPY = {
     "RI-TNC": dict(
         skrot="RI-TNC", tytul="Badanie stanu rezystancji izolacji w obwodach instalacji elektrycznej TNC",
         params=[("ukl", "Układ sieci", ["TNC", "TNCS"], "TNC"), ("T", "T [°C]", None, "20"),
-                ("Up", "Uprób [V]", ["250", "500", "1000"], "500")],
+                ("Up", "Uprób [V]", ["50", "100", "250", "500", "1000", "2500", "5000"], "500")],
         kol=[("nazwa", "Nazwa obwodu", "obw")] + [(k, k + " [MΩ]", "n") for k in
              ["RL1-L2", "RL2-L3", "RL3-L1", "RL1-PEN", "RL2-PEN", "RL3-PEN"]] +
             [("Rw", "Rw [MΩ]", "c"), ("ocena", "Ocena", "c"), ("uw", "Uwagi", "t")],
@@ -513,7 +513,7 @@ TYPY = {
     "RI-TT": dict(
         skrot="RI-TT", tytul="Badanie stanu rezystancji izolacji w obwodach instalacji elektrycznej TT",
         params=[("ukl", "Układ sieci", ["TT"], "TT"), ("T", "T [°C]", None, "20"),
-                ("Up", "Uprób [V]", ["250", "500", "1000"], "500")],
+                ("Up", "Uprób [V]", ["50", "100", "250", "500", "1000", "2500", "5000"], "500")],
         kol=[("nazwa", "Nazwa obwodu", "obw")] + [(k, k + " [MΩ]", "n") for k in
              ["RL1-L2", "RL2-L3", "RL3-L1", "RL1-PE", "RL2-PE", "RL3-PE", "RL1-N", "RL2-N", "RL3-N", "RN-PE"]] +
             [("Rw", "Rw [MΩ]", "c"), ("ocena", "Ocena", "c"), ("uw", "Uwagi", "t")],
@@ -4138,14 +4138,53 @@ class EdycjaProtokolu(QWidget):
         else:
             QMessageBox.information(self, APP, "W tabelach nie ma żadnych wierszy pomiarowych.")
 
+    def _sciezka_do_wezla(self, cel, lista=None, sciezka=()):
+        if lista is None:
+            lista = self.korzen
+        for idx, w in enumerate(lista):
+            if w is cel:
+                return sciezka + (idx,)
+            pod = self._sciezka_do_wezla(cel, w.get("dzieci", []), sciezka + (idx,))
+            if pod is not None:
+                return pod
+        return None
+
+    def _wezel_ze_sciezki(self, sciezka):
+        lista = self.korzen
+        w = None
+        for idx in sciezka:
+            if 0 <= idx < len(lista):
+                w = lista[idx]
+                lista = w.get("dzieci", [])
+            else:
+                return None
+        return w
+
     def zapisz(self):
+        akt_it = self.drzewo.currentItem()
+        akt_rola = akt_it.data(0, Qt.UserRole) if akt_it else None
+        akt_w = self.akt_wezel()
+        sciezka = self._sciezka_do_wezla(akt_w) if akt_w is not None else None
+        tab_r = self.p_tab.t.currentRow() if akt_w and akt_w.get("typ") != "OBIEKT" else -1
+        tab_c = self.p_tab.t.currentColumn() if akt_w and akt_w.get("typ") != "OBIEKT" else -1
+
         self.p_nag.zapisz(self.pid); self.p_uw.zapisz(self.pid); self.p_dok.zapisz(self.pid)
         zapisz_drzewo(self.db, self.pid, self.korzen)
         self.db.c.execute("UPDATE protokoly SET zmieniono=? WHERE id=?", (datetime.datetime.now().isoformat(timespec="seconds"), self.pid))
         self.db.c.commit()
         self.korzen = wczytaj_drzewo(self.db, self.pid)
-        akt = self.drzewo.currentItem().data(0, Qt.UserRole) if self.drzewo.currentItem() else None
-        self.buduj_drzewo()
+
+        cel_w = self._wezel_ze_sciezki(sciezka) if sciezka is not None else None
+        self.buduj_drzewo(cel_w)
+        if cel_w is None and akt_rola:
+            mapa_stat = {"NAG": self.i_nag, "WYN": self.i_wyn, "UW": self.i_uw, "DOK": self.i_dok}
+            if akt_rola[0] in mapa_stat:
+                self.drzewo.setCurrentItem(mapa_stat[akt_rola[0]])
+                self.wybor_wezla(self.drzewo.currentItem(), None)
+        elif cel_w is not None and cel_w.get("typ") != "OBIEKT" and tab_r >= 0 and tab_c >= 0:
+            if tab_r < self.p_tab.t.rowCount() and tab_c < self.p_tab.t.columnCount():
+                self.p_tab.t.setCurrentCell(tab_r, tab_c)
+
         self.zmiany = False
         self.gl.odswiez_tytul(self); self.gl.lista.odswiez()
         return True
@@ -4813,10 +4852,13 @@ class ListaProtokolow(QWidget):
     def nowy(self):
         dzis = QDate.currentDate()
         nr = self.db.nastepny_numer(dzis.year())
+        _ust_nowy = wczytaj_ustawienia()
+        _lata = int(_ust_nowy.get("domyslne_lata_badan", 5))
+        _nast_str = q2s(dzis.addYears(_lata)) if _lata > 0 else ""
         pid = self.db.x("""INSERT INTO protokoly(numer,nr,rok,data_prot,data_bad,rodzaj,nastepne,utworzyl,status)
                            VALUES(?,?,?,?,?,?,?,?,'Normalny')""",
                         (f"{nr}/{dzis.year()}", nr, dzis.year(), q2s(dzis), q2s(dzis), "z badań okresowych",
-                         q2s(dzis.addYears(5)), wczytaj_ustawienia().get("uzytkownik", "")))
+                         _nast_str, _ust_nowy.get("uzytkownik", "")))
         dd = self.db.q1("SELECT wartosc FROM meta WHERE klucz='druk_domyslny'")
         if dd:
             self.db.c.execute("UPDATE protokoly SET opcje_druku=? WHERE id=?", (dd["wartosc"], pid))
@@ -4921,6 +4963,59 @@ class OknoAlarmow(QDialog):
                 self.t.setItem(i, j, it)
 
 # ============================================================ OKNO GŁÓWNE
+
+class DialogOpcjiProgramu(QDialog):
+    def __init__(self, rodzic, ust):
+        super().__init__(rodzic)
+        self.setWindowTitle("Opcje programu")
+        self.setMinimumWidth(470)
+        lay = QVBoxLayout(self)
+
+        gb_auto = QGroupBox("Autozapis i kopie zapasowe")
+        fa = QFormLayout(gb_auto)
+        self.chk_autozapis = QCheckBox("Włącz automatyczny zapis otwartych protokołów w tle")
+        self.chk_autozapis.setChecked(bool(ust.get("autozapis_wl", False)))
+        self.sp_interwal = QSpinBox()
+        self.sp_interwal.setRange(1, 120)
+        self.sp_interwal.setSuffix(" min")
+        self.sp_interwal.setValue(int(ust.get("autozapis_min", 2)))
+        self.sp_interwal.setEnabled(self.chk_autozapis.isChecked())
+        self.chk_autozapis.toggled.connect(self.sp_interwal.setEnabled)
+        fa.addRow(self.chk_autozapis)
+        fa.addRow("Częstotliwość autozapisu:", self.sp_interwal)
+
+        self.chk_autokopia = QCheckBox("Twórz automatyczną kopię zapasową bazy przy zamykaniu programu")
+        self.chk_autokopia.setChecked(bool(ust.get("autokopia_zamykanie", True)))
+        fa.addRow(self.chk_autokopia)
+        lay.addWidget(gb_auto)
+
+        gb_prot = QGroupBox("Nowe protokoły i dane użytkownika")
+        fp = QFormLayout(gb_prot)
+        self.ed_uzyt = QLineEdit(ust.get("uzytkownik", ""))
+        self.ed_uzyt.setPlaceholderText("Imię i nazwisko (kolumna „Utworzony przez”)")
+        self.sp_lata = QSpinBox()
+        self.sp_lata.setRange(0, 20)
+        self.sp_lata.setSpecialValueText("Brak (puste)")
+        self.sp_lata.setSuffix(" lat")
+        self.sp_lata.setValue(int(ust.get("domyslne_lata_badan", 5)))
+        fp.addRow("Utworzony przez:", self.ed_uzyt)
+        fp.addRow("Domyślny termin następnego badania:", self.sp_lata)
+        lay.addWidget(gb_prot)
+
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        lay.addWidget(bb)
+
+    def wynik(self):
+        return {
+            "autozapis_wl": self.chk_autozapis.isChecked(),
+            "autozapis_min": self.sp_interwal.value(),
+            "autokopia_zamykanie": self.chk_autokopia.isChecked(),
+            "uzytkownik": self.ed_uzyt.text().strip(),
+            "domyslne_lata_badan": self.sp_lata.value(),
+        }
+
 class Glowne(QMainWindow):
     def __init__(self):
         super().__init__()
@@ -4944,6 +5039,8 @@ class Glowne(QMainWindow):
         m.addSeparator()
         m.addAction("Alarmy – zbliżające się badania", lambda: OknoAlarmow(self, self.db).exec())
         n = mb.addMenu("Narzędzia")
+        n.addAction("Opcje programu…", self.opcje_programu)
+        n.addSeparator()
         n.addAction("Kopia zapasowa bazy…", self.kopia)
         n.addAction("Miejsce bazy danych (lokalnie / OneDrive)…", self.miejsce_bazy)
         n.addAction("Wskaż inny plik bazy…", self.zmien_baze)
@@ -4964,6 +5061,9 @@ class Glowne(QMainWindow):
                                 ("Alarmy", QStyle.SP_MessageBoxWarning, lambda: OknoAlarmow(self, self.db).exec())]:
             a = QAction(st.standardIcon(ik), tekst, self); a.triggered.connect(slot); tb.addAction(a)
         tb.addSeparator()
+        a_opcje = QAction(st.standardIcon(QStyle.SP_FileDialogDetailedView), "Opcje", self)
+        a_opcje.setToolTip("Opcje programu (autozapis, kopie zapasowe, domyślny termin badań)")
+        a_opcje.triggered.connect(self.opcje_programu); tb.addAction(a_opcje)
         self.b_akt = QAction(st.standardIcon(QStyle.SP_BrowserReload), "Aktualizuj", self)
         self.b_akt.triggered.connect(lambda: self.aktualizacje(False)); tb.addAction(self.b_akt)
         self._sygnal = _Sygnal(); self._sygnal.gotowe.connect(lambda: self.aktualizacje(True))
@@ -4974,6 +5074,9 @@ class Glowne(QMainWindow):
         self.karty.tabBar().setTabButton(0, self.karty.tabBar().ButtonPosition.RightSide, None)
         self.setCentralWidget(self.karty)
         self.statusBar().showMessage(f"Baza danych: {self.db.sciezka}")
+        self._timer_autozapis = QTimer(self)
+        self._timer_autozapis.timeout.connect(self._wykonaj_autozapis)
+        self._konfiguruj_autozapis()
 
     def _sprawdz_w_tle(self):
         try:
@@ -5022,10 +5125,11 @@ class Glowne(QMainWindow):
             w = self.karty.widget(i)
             if isinstance(w, EdycjaProtokolu) and not w.czy_mozna_zamknac():
                 ev.ignore(); return
-        try:
-            self.auto_kopia()
-        except Exception:
-            pass
+        if self.ust.get("autokopia_zamykanie", True):
+            try:
+                self.auto_kopia()
+            except Exception:
+                pass
         ev.accept()
 
     def auto_kopia(self):
@@ -5100,6 +5204,38 @@ class Glowne(QMainWindow):
                 self.db.c.commit(); shutil.copy2(self.db.sciezka, s)
             self.ust["baza"] = s; zapisz_ustawienia(self.ust)
             QMessageBox.information(self, APP, "Uruchom program ponownie, aby użyć nowej lokalizacji bazy.")
+
+    def _konfiguruj_autozapis(self):
+        self.ust = wczytaj_ustawienia()
+        if self.ust.get("autozapis_wl", False):
+            minuty = max(1, int(self.ust.get("autozapis_min", 2)))
+            self._timer_autozapis.start(minuty * 60 * 1000)
+        else:
+            self._timer_autozapis.stop()
+
+    def _wykonaj_autozapis(self):
+        if not self.ust.get("autozapis_wl", False):
+            return
+        # Nie przerywaj, jeśli otwarte jest jakiekolwiek okno modalne (dialog)
+        if QApplication.activeModalWidget() is not None:
+            return
+        zapisane = 0
+        for i in range(1, self.karty.count()):
+            w = self.karty.widget(i)
+            if isinstance(w, EdycjaProtokolu) and w.zmiany:
+                if w.zapisz():
+                    zapisane += 1
+        if zapisane:
+            czas = datetime.datetime.now().strftime("%H:%M:%S")
+            self.statusBar().showMessage(f"Autozapis wykonany ({czas}) – baza: {self.db.sciezka}", 5000)
+
+    def opcje_programu(self):
+        self.ust = wczytaj_ustawienia()
+        d = DialogOpcjiProgramu(self, self.ust)
+        if d.exec():
+            self.ust.update(d.wynik())
+            zapisz_ustawienia(self.ust)
+            self._konfiguruj_autozapis()
 
     def uzytkownik(self):
         t, ok = QInputDialog.getText(self, APP, "Imię i nazwisko (kolumna „Utworzony przez”):", text=self.ust.get("uzytkownik", ""))
