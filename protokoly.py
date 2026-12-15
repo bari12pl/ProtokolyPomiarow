@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.55"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.56"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -5809,26 +5809,40 @@ class Glowne(QMainWindow):
         self._konfiguruj_autozapis()
 
     def _normy_co_miesiac(self):
-        """Raz na 30 dni sprawdza normy w tle; przy zmianach – informacja na pasku i okienko."""
-        d = wczytaj_ustawienia().get("normy_data")
-        try:
-            if d and (datetime.date.today() - datetime.date.fromisoformat(d)).days < 30:
-                return
-        except ValueError:
-            pass
+        """Raz na 30 dni sprawdza normy w tle. Jeśli poprzednio nie wszystkie się sprawdziły (PKN odciął), dokańcza je –
+        najwyżej raz dziennie. Wyniki zapisuje po każdej normie."""
         u = wczytaj_ustawienia()
         dzis = datetime.date.today().isoformat()
-        if u.get("normy_proba") == dzis:
-            return  # dziś już próbowano i PKN nie odpowiadał – nie pytaj go przy każdym uruchomieniu
+        stare = u.get("normy_wyniki", [])
+        wszystkie = sorted(normy_z_szablonow(self.db).items())
+        if not wszystkie:
+            return
+        niesprawdzone = {x[0] for x in stare if x[2] in STANY_NIESPRAWDZONE}
+        d = u.get("normy_data")
+        try:
+            pora = not d or (datetime.date.today() - datetime.date.fromisoformat(d)).days >= 30
+        except ValueError:
+            pora = True
+        if pora:
+            lista, zostaw = wszystkie, []
+        elif niesprawdzone and stare:
+            lista = [x for x in wszystkie if x[0] in niesprawdzone or x[0] not in {y[0] for y in stare}]
+            zostaw = [x for x in stare if x[2] not in STANY_NIESPRAWDZONE]
+        else:
+            return
+        if u.get("normy_proba") == dzis or not lista:
+            return  # dziś już próbowano – nie pytaj PKN przy każdym uruchomieniu
         u["normy_proba"] = dzis; zapisz_ustawienia(u)
-        normy = normy_z_szablonow(self.db)
+        czekaj = int(u.get("normy_czekaj", CZEKAJ_PKN_MIN))
+        nowe = []
+
+        def po_normie(n, w):
+            nowe.append(tuple(w))
+            zapisz_wyniki_norm(scal_wyniki_norm(zostaw, nowe, wszystkie), data=pora)
 
         def praca():
-            wyniki, blad = sprawdz_liste_norm(sorted(normy.items()))
-            if blad:
-                return  # PKN nie odpowiada – spróbuj innego dnia, poprzednie wyniki zostają
-            zapisz_wyniki_norm(wyniki)
-            if any(x[2] in ("nowsza", "wycofana") for x in wyniki):
+            sprawdz_liste_norm(lista, po_normie=po_normie, czekaj_min=czekaj)
+            if any(x[2] in ("nowsza", "wycofana") for x in nowe):
                 self._sygnal_normy.gotowe.emit()
         threading.Thread(target=praca, daemon=True).start()
 
@@ -6144,36 +6158,69 @@ def sprawdz_norme(nr, wydanie, timeout=10):
     return "ok", "aktualna"
 
 
-PRZERWA_PKN = 4  # sekundy między zapytaniami – szybkie zapytania jedno po drugim sklep PKN bierze za robota i blokuje adres
-OPIS_NIESPRAWDZONEJ = "nie sprawdzono – PKN przestał odpowiadać; dwuklik otwiera normę w przeglądarce"
+PRZERWA_PKN = 6        # sekundy między zapytaniami – szybkie zapytania jedno po drugim sklep PKN bierze za robota
+CZEKAJ_PKN_MIN = 5     # domyślnie: ile minut czekać, gdy PKN na chwilę odetnie połączenie (zmienia się w oknie)
+PROBY_PKN = 6          # ile razy czekać i próbować dalej, zanim program się podda
+OPIS_NIESPRAWDZONEJ = "nie sprawdzono – kliknij „Sprawdź pozostałe”; dwuklik otwiera normę w przeglądarce"
+STANY_NIESPRAWDZONE = ("nie", "blad")
 
 
-def sprawdz_liste_norm(lista, czy_stop=lambda: False, po_normie=None):
-    """Sprawdza normy po kolei, z przerwą między zapytaniami. Przy pierwszym braku odpowiedzi przestaje pytać PKN,
-    a pozostałe normy oznacza jako „nie sprawdzono”. Zwraca (wyniki, czy_był_błąd)."""
+def _spij(sekundy, czy_stop, co_sekunde=None):
     import time
-    wyniki, blad = [], False
-    for i, (nr, wyd) in enumerate(lista):
+    for k in range(int(sekundy * 10)):
+        if czy_stop():
+            return False
+        if co_sekunde and k % 10 == 0:
+            co_sekunde(int(sekundy - k / 10))
+        time.sleep(0.1)
+    return not czy_stop()
+
+
+def sprawdz_liste_norm(lista, czy_stop=lambda: False, po_normie=None, czekaj_min=None, na_czekanie=None):
+    """Sprawdza normy po kolei, z przerwą między zapytaniami. Gdy PKN przestanie odpowiadać (odcina połączenie po kilku
+    zapytaniach), program czeka czekaj_min minut i sprawdza dalej – do PROBY_PKN razy. Jeśli i to nie pomoże, pozostałe
+    normy oznacza jako „nie sprawdzono”. Zwraca (wyniki, czy_zostały_niesprawdzone)."""
+    czekaj = (CZEKAJ_PKN_MIN if czekaj_min is None else czekaj_min) * 60
+    wyniki, poddany, proby, i = [], False, 0, 0
+    pierwsze = True
+    while i < len(lista):
         if czy_stop():
             break
-        if blad:
+        nr, wyd = lista[i]
+        if poddany:
             w = (nr, wyd, "nie", OPIS_NIESPRAWDZONEJ)
         else:
-            if i:
-                for _ in range(PRZERWA_PKN * 10):
-                    if czy_stop():
-                        break
-                    time.sleep(0.1)
-                if czy_stop():
-                    break
+            if not pierwsze and not _spij(PRZERWA_PKN, czy_stop):
+                break
+            pierwsze = False
             stan, opis = sprawdz_norme(nr, wyd)
             if stan == "blad":
-                blad = True
-            w = (nr, wyd, stan, opis)
+                proby += 1
+                if proby <= PROBY_PKN and czekaj > 0:
+                    if not _spij(czekaj, czy_stop, (lambda r, p=proby: na_czekanie(r, p)) if na_czekanie else None):
+                        break
+                    if na_czekanie:
+                        na_czekanie(-1, proby)
+                    pierwsze = True
+                    continue  # ta sama norma jeszcze raz
+                poddany = True
+                w = (nr, wyd, "nie", OPIS_NIESPRAWDZONEJ + " (" + opis.split(": ", 1)[-1][:80] + ")")
+            else:
+                proby = 0
+                w = (nr, wyd, stan, opis)
         wyniki.append(w)
         if po_normie:
-            po_normie(i + 1, list(w))
-    return wyniki, blad
+            po_normie(len(wyniki), list(w))
+        i += 1
+    zostaly = poddany or len(wyniki) < len(lista)
+    return wyniki, zostaly
+
+
+def scal_wyniki_norm(stare, nowe, wszystkie):
+    """Łączy wyniki w kolejności listy norm z szablonów; normy niesprawdzone dostają opis „nie sprawdzono”."""
+    d = {x[0]: tuple(x) for x in stare}
+    d.update({x[0]: tuple(x) for x in nowe})
+    return [d.get(nr) or (nr, wyd, "nie", OPIS_NIESPRAWDZONEJ) for nr, wyd in wszystkie]
 
 
 class OknoAktualnosciNorm(QDialog):
@@ -6182,32 +6229,45 @@ class OknoAktualnosciNorm(QDialog):
         super().__init__(rodzic)
         self.db = db
         self.setWindowTitle("Aktualność norm – katalog PKN")
-        self.resize(980, 560)
+        self.resize(980, 580)
         lay = QVBoxLayout(self)
         lay.addWidget(QLabel("Program sprawdza w katalogu PKN normy z Twoich szablonów. <b>Niczego sam nie zmienia</b> – "
-                             "poprawki wpisujesz w Szablony → Edytuj.<br><i>To nie jest oficjalna usługa PKN: jeśli przy normie "
-                             "jest „nie znaleziono” albo „nie udało się”, sprawdź ją ręcznie na sklep.pkn.pl.</i>"))
+                             "poprawki wpisujesz w Szablony → Edytuj.<br><i>PKN po kilku zapytaniach na chwilę odcina połączenie – "
+                             "program wtedy sam czeka i sprawdza dalej. Możesz w tym czasie pracować, okno można zamknąć "
+                             "(sprawdzone wyniki zostają, resztę dokończysz przyciskiem „Sprawdź pozostałe”).</i>"))
         self.t = QTableWidget(0, 3); self.t.setHorizontalHeaderLabels(["Norma", "Wydanie w szablonie", "Wynik"])
         self.t.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch); self.t.setColumnWidth(0, 220); self.t.setColumnWidth(1, 150)
         self.t.setEditTriggers(QAbstractItemView.NoEditTriggers)
         lay.addWidget(self.t)
-        self.pods = QLabel(); lay.addWidget(self.pods)
+        self.pods = QLabel(); self.pods.setWordWrap(True); lay.addWidget(self.pods)
         self.t.doubleClicked.connect(self.otworz)
         from PySide6.QtWidgets import QProgressBar
         self.pasek = QProgressBar(); self.pasek.setVisible(False); lay.addWidget(self.pasek)
         h = QHBoxLayout()
-        self.b_spr = btn("Sprawdź teraz", self.sprawdz, QStyle.SP_BrowserReload); h.addWidget(self.b_spr)
+        self.b_poz = btn("Sprawdź pozostałe", lambda: self.sprawdz(True), QStyle.SP_MediaPlay); h.addWidget(self.b_poz)
+        self.b_spr = btn("Sprawdź wszystko od nowa", self.sprawdz, QStyle.SP_BrowserReload); h.addWidget(self.b_spr)
         h.addWidget(btn("Otwórz w przeglądarce", self.otworz, QStyle.SP_DirLinkIcon))
+        h.addWidget(QLabel("Gdy PKN odetnie, czekaj:"))
+        self.czekaj = QSpinBox(); self.czekaj.setRange(1, 60); self.czekaj.setSuffix(" min")
+        self.czekaj.setValue(int(wczytaj_ustawienia().get("normy_czekaj", CZEKAJ_PKN_MIN)))
+        self.czekaj.setToolTip("Ile minut program czeka, gdy katalog PKN przestanie odpowiadać, zanim sprawdzi dalej.")
+        self.czekaj.valueChanged.connect(self._zapisz_czekaj); h.addWidget(self.czekaj)
         self.tylko = QCheckBox("Pokaż tylko do sprawdzenia"); self.tylko.setChecked(True); self.tylko.toggled.connect(self.pokaz); h.addWidget(self.tylko)
         h.addStretch(); bb = QDialogButtonBox(QDialogButtonBox.Close); bb.rejected.connect(self.reject); h.addWidget(bb)
         lay.addLayout(h)
-        self.wyniki = wyniki if wyniki is not None else wczytaj_ustawienia().get("normy_wyniki", [])
-        if not self.wyniki:
-            # jeszcze nie sprawdzano – pokaż listę norm z szablonów, żeby można je było otworzyć w przeglądarce
-            self.wyniki = [(nr, wyd, "info", "nie sprawdzano – dwuklik otwiera normę w katalogu PKN")
-                           for nr, wyd in sorted(normy_z_szablonow(db).items())]
+        self._watek = None
+        wszystkie = sorted(normy_z_szablonow(db).items())
+        stare = wyniki if wyniki is not None else wczytaj_ustawienia().get("normy_wyniki", [])
+        if not stare:
+            self.wyniki = [(nr, wyd, "nie", "nie sprawdzano – kliknij „Sprawdź pozostałe”; dwuklik otwiera normę w katalogu PKN")
+                           for nr, wyd in wszystkie]
             self.tylko.setChecked(False)
+        else:
+            self.wyniki = scal_wyniki_norm(stare, [], wszystkie) if wszystkie else [tuple(x) for x in stare]
         self.pokaz()
+
+    def _zapisz_czekaj(self, v):
+        u = wczytaj_ustawienia(); u["normy_czekaj"] = int(v); zapisz_ustawienia(u)
 
     def pokaz(self):
         kolor = {"ok": "#2E7D32", "nowsza": "#C65911", "wycofana": "#C00000", "brak": "#777", "blad": "#777", "info": "#1F4E79", "nie": "#777"}
@@ -6215,56 +6275,89 @@ class OknoAktualnosciNorm(QDialog):
         self.t.setRowCount(len(w))
         for i, (nr, wyd, stan, opis) in enumerate(w):
             for j, v in enumerate([nr, wyd or "(bez roku)", opis]):
-                it = QTableWidgetItem(v); it.setForeground(QBrush(QColor(kolor.get(stan, "black")))); self.t.setItem(i, j, it)
+                it = QTableWidgetItem(v); it.setForeground(QBrush(QColor(kolor.get(stan, "black")))); it.setToolTip(v); self.t.setItem(i, j, it)
+        if self._watek and self._watek.is_alive():
+            return
         u = wczytaj_ustawienia()
         n = sum(1 for x in self.wyniki if x[2] in ("nowsza", "wycofana"))
-        self.pods.setText((f"Ostatnie sprawdzenie: {u.get('normy_data', '—')}. " if self.wyniki else "Jeszcze nie sprawdzano. ") +
-                          (f"<b>Do poprawienia: {n}</b>" if n else ""))
+        nie = sum(1 for x in self.wyniki if x[2] in STANY_NIESPRAWDZONE)
+        self.b_poz.setEnabled(nie > 0)
+        self.pods.setText((f"Ostatnie sprawdzenie: {u.get('normy_data', '—')}. " if u.get("normy_data") else "Jeszcze nie sprawdzano. ") +
+                          (f"<b>Do poprawienia: {n}.</b> " if n else "") +
+                          (f"Nie sprawdzono jeszcze: {nie} z {len(self.wyniki)}." if nie else ""))
 
-    def sprawdz(self):
-        normy = normy_z_szablonow(self.db)
-        if not normy:
+    def sprawdz(self, tylko_pozostale=False):
+        wszystkie = sorted(normy_z_szablonow(self.db).items())
+        if not wszystkie:
             QMessageBox.information(self, APP, "W szablonach nie ma norm do sprawdzenia.\n"
                                     "Otwórz Szablony i kliknij „Przywróć wbudowane szablony” albo wpisz normy w swoim szablonie."); return
-        if getattr(self, "_watek", None) and self._watek.is_alive():
+        if self._watek and self._watek.is_alive():
             return
-        lista = sorted(normy.items())
-        self._stop = False
-        self._nowe = []
-        self.b_spr.setText("Przerwij"); self.b_spr.clicked.disconnect(); self.b_spr.clicked.connect(self.przerwij)
+        if tylko_pozostale:
+            stan = {x[0]: x[2] for x in self.wyniki}
+            lista = [x for x in wszystkie if stan.get(x[0], "nie") in STANY_NIESPRAWDZONE]
+            self._stare = [x for x in self.wyniki if x[2] not in STANY_NIESPRAWDZONE]
+        else:
+            lista, self._stare = wszystkie, []
+        if not lista:
+            return
+        self._wszystkie, self._stop, self._nowe = wszystkie, False, []
+        for b in (self.b_poz, self.b_spr):
+            b.setEnabled(False)
+        self.b_stop = getattr(self, "b_stop", None)
+        if self.b_stop is None:
+            self.b_stop = btn("Przerwij", self.przerwij, QStyle.SP_BrowserStop)
+            self.layout().itemAt(self.layout().count() - 1).layout().insertWidget(0, self.b_stop)
+        self.b_stop.setVisible(True); self.b_stop.setEnabled(True); self.b_stop.setText("Przerwij")
         self.pasek.setRange(0, len(lista)); self.pasek.setValue(0); self.pasek.setVisible(True)
+        self._ile = len(lista)
+        self.pods.setText(f"Sprawdzam {len(lista)} norm – między normami {PRZERWA_PKN} s przerwy.")
         self._syg = _SygnalNorm(); self._syg.wynik.connect(self._dodaj_wynik); self._syg.koniec.connect(self._koniec)
-
-        self.pods.setText(f"Sprawdzam {len(lista)} norm – między normami jest {PRZERWA_PKN} s przerwy, żeby PKN nie zablokował połączenia.")
+        self._syg.czekam.connect(self._czekam)
+        czekaj = self.czekaj.value()
 
         def praca():
-            sprawdz_liste_norm(lista, lambda: self._stop, lambda n, w: self._syg.wynik.emit(n, w))
+            self._zostaly = sprawdz_liste_norm(lista, lambda: self._stop, lambda n, w: self._syg.wynik.emit(n, w),
+                                               czekaj, lambda r, p: self._syg.czekam.emit(r, p))[1]
             self._syg.koniec.emit()
+        self._zostaly = True
         self._watek = threading.Thread(target=praca, daemon=True); self._watek.start()
+
+    def _czekam(self, reszta, proba):
+        if reszta < 0:
+            self.pods.setText(f"Sprawdzam dalej… ({len(self._nowe)} z {self._ile})")
+        else:
+            self.pods.setText(f"<b>PKN chwilowo nie odpowiada</b> – czekam {reszta // 60}:{reszta % 60:02d} i sprawdzam dalej "
+                              f"(przerwa {proba} z {PROBY_PKN}). Sprawdzono {len(self._nowe)} z {self._ile}.")
 
     def przerwij(self):
         self._stop = True
-        self.b_spr.setText("Przerywam…"); self.b_spr.setEnabled(False)
+        self.b_stop.setText("Przerywam…"); self.b_stop.setEnabled(False)
+
+    def _zapisz(self):
+        self.wyniki = scal_wyniki_norm(self._stare, self._nowe, self._wszystkie)
+        zapisz_wyniki_norm(self.wyniki)
 
     def _dodaj_wynik(self, n, w):
         self._nowe.append(tuple(w)); self.pasek.setValue(n)
-        self.wyniki = list(self._nowe); self.pokaz()
+        self._zapisz(); self.pokaz()
+        self.pods.setText(f"Sprawdzono {n} z {self._ile} (między normami {PRZERWA_PKN} s przerwy).")
 
     def _koniec(self):
-        zapisz_wyniki_norm(self._nowe)
-        self.wyniki = list(self._nowe); self.pokaz()
+        self._zapisz()
         self.pasek.setVisible(False)
-        self.b_spr.setEnabled(True); self.b_spr.setText("Sprawdź teraz")
-        self.b_spr.clicked.disconnect(); self.b_spr.clicked.connect(self.sprawdz)
-        bledy = [x for x in self._nowe if x[2] == "blad"]
-        if bledy:
-            ok = sum(1 for x in self._nowe if x[2] not in ("blad", "nie"))
+        if getattr(self, "b_stop", None):
+            self.b_stop.setVisible(False)
+        self.b_spr.setEnabled(True)
+        self._watek = None
+        self.pokaz()
+        nie = sum(1 for x in self.wyniki if x[2] in STANY_NIESPRAWDZONE)
+        if nie and not self._stop and self.isVisible():
             self.tylko.setChecked(False)
-            QMessageBox.information(self, APP, f"Katalog PKN przestał odpowiadać (sprawdzono {ok} z {len(self._nowe)} norm).\n"
-                                    "Powód: " + bledy[0][3].split(": ", 1)[-1] + "\n\n"
-                                    "Pozostałe normy są na liście jako „nie sprawdzono” – dwuklik otwiera normę w przeglądarce.\n\n"
-                                    "Jeśli sklep.pkn.pl nie otwiera się też w przeglądarce, PKN mógł na jakiś czas zablokować "
-                                    "Twoje połączenie. Zwykle mija to po kilku godzinach – spróbuj ponownie jutro.")
+            QMessageBox.information(self, APP, f"Katalog PKN długo nie odpowiadał – nie sprawdzono {nie} z {len(self.wyniki)} norm.\n\n"
+                                    "Sprawdzone wyniki są zapisane. Resztę dokończysz później przyciskiem „Sprawdź pozostałe” "
+                                    "(program zrobi to też sam przy kolejnym uruchomieniu, najwyżej raz dziennie).\n\n"
+                                    "Dwuklik na normie otwiera ją w przeglądarce.")
 
     def otworz(self, *_):
         r = self.t.currentRow()
@@ -6279,13 +6372,15 @@ class OknoAktualnosciNorm(QDialog):
 
 class _SygnalNorm(QObject):
     wynik = Signal(int, list)
+    czekam = Signal(int, int)
     koniec = Signal()
 
 
-def zapisz_wyniki_norm(wyniki):
+def zapisz_wyniki_norm(wyniki, data=True):
     u = wczytaj_ustawienia()
     u["normy_wyniki"] = [list(x) for x in wyniki]
-    u["normy_data"] = datetime.date.today().isoformat()
+    if data:
+        u["normy_data"] = datetime.date.today().isoformat()
     zapisz_ustawienia(u)
 
 
