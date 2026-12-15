@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.46"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.49"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -145,6 +145,23 @@ def _klucz_pozycji(linia):
     return re.sub(r"\s+", " ", t.lower())[:90]
 
 
+def _filtruj_sekcje(tresc, typy_w_protokole):
+    """Sekcje zaczynające się od „### Tytuł [SWZ]” zostają tylko, gdy w protokole jest taki pomiar.
+    Sekcja bez kodów w nawiasie drukuje się zawsze."""
+    out, wlacz = [], True
+    for l in tresc.split("\n"):
+        if l.startswith("### "):
+            m = re.search(r"\[([^\]]+)\]\s*$", l)
+            kody = [k.strip() for k in m.group(1).split(",")] if m else []
+            wlacz = not kody or any(t.startswith(k) for t in typy_w_protokole for k in kody)
+            if wlacz:
+                out.append("### " + (l[4:m.start()] if m else l[4:]).strip())
+            continue
+        if wlacz:
+            out.append(l)
+    return "\n".join(out)
+
+
 def dokumenty_do_druku(dok, typy_w_protokole):
     """Dla każdego dokumentu: (dokument, treść do druku albo None, powód pominięcia).
     Pomija dokumenty dla pomiarów, których nie ma w protokole, i pozycje, które już wydrukował wcześniejszy dokument."""
@@ -155,7 +172,7 @@ def dokumenty_do_druku(dok, typy_w_protokole):
         kody = kody_dok(d.get("typy"))
         if kody and not any(t.startswith(k) for t in typy_w_protokole for k in kody):
             wynik.append((d, None, "brak takiego pomiaru w protokole")); continue
-        tresc = d.get("tresc") or ""
+        tresc = _filtruj_sekcje(d.get("tresc") or "", typy_w_protokole)
         if not tresc.strip():
             wynik.append((d, None, "dokument jest pusty")); continue
         if tresc.startswith(d.get("tytul") or "\0"):
@@ -226,6 +243,19 @@ Sprawdzono ciągłość połączeń, ze szczególnym uwzględnieniem części in
 Badanie wykonano z uwzględnieniem wymagań norm serii PN-EN 62305."""),
  ('Opis badania – oględziny', 'Oględziny', """Oględziny wykonano przed próbami i pomiarami, zgodnie z PN-HD 60364-6:2016-07. Sprawdzono w szczególności: sposób ochrony przed porażeniem prądem elektrycznym, dobór i oznaczenie przewodów (barwy żył N i PE), dobór zabezpieczeń do przekrojów przewodów, stan osprzętu, obudów i aparatury, oznaczenie obwodów w rozdzielnicach, obecność połączeń wyrównawczych oraz dostęp do urządzeń w celu obsługi i konserwacji."""),
 ]
+
+KODY_OPISOW = {"RI – rezystancja izolacji": "RI", "SWZ – samoczynne wyłączenie zasilania": "SWZ",
+               "RCD – wyłączniki różnicowoprądowe": "RCD", "Ciągłość przewodów ochronnych i uziemienia": "POCHR, UZIOM",
+               "Instalacja piorunochronna": "ODGR", "Oględziny": "OGL"}
+TYTUL_OGOLNY = "Akty prawne, normy i opisy badań"
+
+
+def szablon_ogolny():
+    """Akty i normy + opisy badań w sekcjach „### … [KOD]” – na wydruku tylko opisy pomiarów obecnych w protokole."""
+    ogolne = next(t for tyt, r_, d_, t in NORMY_2026 if tyt == "Akty prawne i normy – ogólne")
+    sekcje = ["### " + tyt + " [" + KODY_OPISOW[rodz] + "]\n" + opis for tyt, rodz, opis in OPISY_BADAN]
+    return ogolne + "\n\nOPISY BADAŃ\n\n" + "\n\n".join(sekcje)
+
 
 def szablony_pomiarow():
     """Jeden szablon na rodzaj pomiaru: opis badania + normy (z NORMY_2026 i OPISY_BADAN)."""
@@ -404,6 +434,7 @@ class Baza:
         if "opcje_druku" not in self.kolumny("protokoly"):
             c.execute("ALTER TABLE protokoly ADD COLUMN opcje_druku TEXT")
         c.execute("CREATE TABLE IF NOT EXISTS wyk_mierniki(wyk_id INTEGER, miernik_id INTEGER)")
+        c.execute("CREATE TABLE IF NOT EXISTS ceny_grup(grupa TEXT PRIMARY KEY, cena REAL)")
         c.execute("CREATE TABLE IF NOT EXISTS uwagi_obwodow(id INTEGER PRIMARY KEY, tekst TEXT)")
         if not self.q1("SELECT 1 FROM uwagi_obwodow LIMIT 1"):
             for _uw in (
@@ -497,6 +528,32 @@ class Baza:
                     else:
                         c.execute("DELETE FROM prot_dokumenty WHERE id=?", (d["id"],))
             c.execute("INSERT INTO meta VALUES('szablony_v4','1')")
+        if not self.q1("SELECT 1 FROM meta WHERE klucz='szablony_v5'"):
+            # jeden dokument: akty, normy i opisy badań (opisy drukują się tylko przy pomiarach z protokołu)
+            ogolne = next(t for tyt, r_, d_, t in NORMY_2026 if tyt == "Akty prawne i normy – ogólne")
+            stare = {"Akty prawne i normy – ogólne": ogolne}
+            stare.update({t: tr for t, r_, tr in szablony_pomiarow()})
+            nowy = szablon_ogolny()
+            if not self.q1("SELECT 1 FROM szablony WHERE tytul=?", (TYTUL_OGOLNY,)):
+                c.execute("INSERT INTO szablony(tytul,tresc,typy,domyslny) VALUES(?,?,?,1)", (TYTUL_OGOLNY, nowy, "Ogólne (wszystkie pomiary)"))
+            for tyt, tresc in stare.items():
+                r = self.q1("SELECT id, tresc FROM szablony WHERE tytul=?", (tyt,))
+                if r and (r["tresc"] or "").strip() == tresc.strip():
+                    c.execute("DELETE FROM szablony WHERE id=?", (r["id"],))
+                elif r:
+                    c.execute("UPDATE szablony SET domyslny=0 WHERE id=?", (r["id"],))
+            for pid in [x["prot_id"] for x in self.q("SELECT DISTINCT prot_id FROM prot_dokumenty")]:
+                docs = self.q("SELECT id, tytul, tresc FROM prot_dokumenty WHERE prot_id=? ORDER BY poz", (pid,))
+                bez_zmian = [d for d in docs if d["tytul"] in stare and (d["tresc"] or "").strip() == stare[d["tytul"]].strip()]
+                if not bez_zmian:
+                    continue
+                pierwszy = bez_zmian[0]
+                c.execute("UPDATE prot_dokumenty SET tytul=?, tresc=?, typy=? WHERE id=?",
+                          (TYTUL_OGOLNY, nowy, "Ogólne (wszystkie pomiary)", pierwszy["id"]))
+                for d in bez_zmian[1:]:
+                    c.execute("DELETE FROM prot_dokumenty WHERE id=?", (d["id"],))
+            c.execute("INSERT INTO meta VALUES('szablony_v5','1')")
+        self.synchronizuj_szablony()
         if not self.q1("SELECT 1 FROM meta WHERE klucz='nazwy_v3'"):
             # ujednolicenie nazw: "S301B", "S201-B" -> "S301 B", "S201 B"; F&F po Legrandzie
             for z in self.q("SELECT id, nazwa FROM zabezpieczenia WHERE rodzaj='N'"):
@@ -543,6 +600,33 @@ class Baza:
                 if not self.q1("SELECT 1 FROM wyk_mierniki WHERE wyk_id=?", (r["id"],)):
                     for m in self.q("SELECT id FROM mierniki"):
                         c.execute("INSERT INTO wyk_mierniki VALUES(?,?)", (r["id"], m["id"]))
+
+    def synchronizuj_szablony(self):
+        """Przy każdym uruchomieniu: wbudowane akty, normy i opisy w najnowszej wersji programu.
+        Podmienia tylko szablony, których nie zmieniałeś ręcznie (porównuje z tym, co program sam wpisał ostatnio).
+        Gotowych protokołów nie rusza – mają normy z dnia pomiaru."""
+        import hashlib
+        h = lambda t: hashlib.sha1((t or "").strip().encode("utf-8")).hexdigest()
+        c = self.c
+        wbudowane = [(TYTUL_OGOLNY, "Ogólne (wszystkie pomiary)", szablon_ogolny())]
+        for tyt, rodz, tresc in wbudowane:
+            klucz = "szablon_" + tyt
+            zap = self.q1("SELECT wartosc FROM meta WHERE klucz=?", (klucz,))
+            zap = zap["wartosc"] if zap else None
+            r = self.q1("SELECT id, tresc FROM szablony WHERE tytul=?", (tyt,))
+            if r is None:
+                if zap is None:  # nigdy nie było – dodaj; jeśli sam usunąłeś, nie wraca
+                    c.execute("INSERT INTO szablony(tytul,tresc,typy,domyslny) VALUES(?,?,?,1)", (tyt, tresc, rodz))
+                    c.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (klucz, h(tresc)))
+                continue
+            teraz = h(r["tresc"])
+            if zap is None:
+                if teraz == h(tresc):
+                    c.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (klucz, teraz))
+                continue  # inna treść bez zapisu – traktuj jako Twoją wersję
+            if teraz == zap and h(tresc) != zap:
+                c.execute("UPDATE szablony SET tresc=?, typy=? WHERE id=?", (tresc, rodz, r["id"]))
+                c.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (klucz, h(tresc)))
 
     def q(self, sql, a=()):
         return self.c.execute(sql, a).fetchall()
@@ -4891,7 +4975,13 @@ def html_protokolu(db, pid, strony=None):
             tresc = d["tresc"] or ""
             if tresc.startswith(d["tytul"]):
                 tresc = tresc[len(d["tytul"]):].lstrip()
-            out.append("<p>" + e(tresc).replace("\n", "<br>") + "</p>")
+            akap = []
+            for l in tresc.split("\n"):
+                if l.startswith("### "):
+                    akap.append("<br><b>" + e(l[4:]) + "</b>")
+                else:
+                    akap.append(e(l))
+            out.append("<p>" + "<br>".join(akap) + "</p>")
         return out
     wiersze_spisu = []
     for t, k, lv in poz:
@@ -5132,12 +5222,34 @@ def zapisz_pdf(rodzic, db, pids, sciezka=None):
     return sciezka
 
 # ============================================================ ZESTAWIENIE
-def tryby_liczenia():
-    t = ["Pomieszczenia (każde raz)", "Punkty (każdy raz)", "Pomieszczenia i punkty (każde raz)", "Protokoły (każdy raz)"]
+TRYB_GRUPY = "Pomieszczenia wg nazwy (osobne ceny)"
+PREFIKS_GRUPY = "Pomieszczenia o nazwie: "
+
+
+def grupa_pomieszczenia(nazwa):
+    """„Mieszkanie 01”, „Mieszkanie 12” → „Mieszkanie”; „ADM” → „ADM”; „Lokal 3A” → „Lokal”."""
+    n = (nazwa or "").strip()
+    g = re.sub(r"(?:\s*(?:nr\.?|#)\s*|[\s\-_./]+)?\d+[a-zA-Z]?$", "", n).strip(" .-_/")
+    return g or n
+
+
+def grupy_pomieszczen(db, pids):
+    """{grupa: liczba pomieszczeń z pomiarami} w kolejności pojawiania się."""
+    wynik = {}
+    for pid in pids:
+        for o in wczytaj_drzewo(db, pid):
+            if o["typ"] == "OBIEKT" and any(any(r["rodzaj"] == "P" for r in t["wiersze"]) for t in o["dzieci"]):
+                g = grupa_pomieszczenia(o["nazwa"])
+                wynik[g] = wynik.get(g, 0) + 1
+    return wynik
+
+
+def tryby_liczenia(dodatkowe=()):
+    t = [TRYB_GRUPY, "Pomieszczenia (każde raz)", "Punkty (każdy raz)", "Pomieszczenia i punkty (każde raz)", "Protokoły (każdy raz)"]
     t += [f"Pomieszczenia z pomiarem {x}" for x in KOLEJNOSC_TYPOW]
     t += [f"Pomiary {x} (każdy obwód)" for x in KOLEJNOSC_TYPOW]
     t += ["Ilość ręczna"]
-    return t
+    return list(dodatkowe) + t
 
 
 def policz(db, pids, tryb):
@@ -5147,7 +5259,10 @@ def policz(db, pids, tryb):
         obiekty = [w for w in korzen if w["typ"] == "OBIEKT"]
         tabele = [d for w in obiekty for d in w["dzieci"]] + [w for w in korzen if w["typ"] != "OBIEKT"]
         ma_pomiar = lambda t: any(r["rodzaj"] == "P" for r in t["wiersze"])
-        if tryb == "Protokoły (każdy raz)":
+        if tryb.startswith(PREFIKS_GRUPY):
+            g = tryb[len(PREFIKS_GRUPY):]
+            wynik += sum(1 for o in obiekty if grupa_pomieszczenia(o["nazwa"]) == g and any(ma_pomiar(t) for t in o["dzieci"]))
+        elif tryb == "Protokoły (każdy raz)":
             wynik += 1
         elif tryb in ("Pomieszczenia (każde raz)", "Punkty (każdy raz)", "Pomieszczenia i punkty (każde raz)"):
             for o in obiekty:
@@ -5193,20 +5308,28 @@ class OknoZestawienia(QWidget):
         self.suma = QLabel(); f = self.suma.font(); f.setBold(True); f.setPointSize(f.pointSize() + 2); self.suma.setFont(f)
         self.suma.setAlignment(Qt.AlignRight)
         lay.addWidget(self.suma)
-        lay.addWidget(QLabel("„Co liczyć” wybierasz z listy w każdym wierszu. „Ilość ręczna” – wpisz ilość sam. "
-                             "Pomieszczenie liczy się raz, jeśli ma choć jeden pomiar."))
+        lay.addWidget(QLabel("Pomieszczenia są liczone osobno wg nazwy (np. Mieszkanie 1, 2, 3… = „Mieszkanie”, osobno „ADM”) – "
+                             "każda nazwa ma swoją cenę, którą program zapamiętuje.\n„Co liczyć” wybierasz z listy w każdym wierszu. "
+                             "„Ilość ręczna” – wpisz ilość sam. Pomieszczenie liczy się raz, jeśli ma choć jeden pomiar."))
         self.blok = False
+        self.grupy = grupy_pomieszczen(db, pids)
         for r in db.q("SELECT * FROM zest_pozycje ORDER BY poz"):
-            self.dodaj(r["nazwa"], r["tryb"], r["ilosc"], r["cena"])
+            if r["tryb"] in (TRYB_GRUPY, "Pomieszczenia (każde raz)") and self.grupy:
+                # osobny wiersz i osobna (zapamiętana) cena dla każdej nazwy pomieszczeń: Mieszkanie, ADM, Lokal…
+                for g in self.grupy:
+                    c = db.q1("SELECT cena FROM ceny_grup WHERE grupa=?", (g,))
+                    self.dodaj(f'{r["nazwa"]} – {g}', PREFIKS_GRUPY + g, 0, c["cena"] if c else r["cena"], baza=r["nazwa"])
+            else:
+                self.dodaj(r["nazwa"], r["tryb"], r["ilosc"], r["cena"])
         self.przelicz()
 
-    def dodaj(self, nazwa="Nowa pozycja", tryb="Ilość ręczna", ilosc=1, cena=0):
+    def dodaj(self, nazwa="Nowa pozycja", tryb="Ilość ręczna", ilosc=1, cena=0, baza=None):
         if not isinstance(nazwa, str):
             nazwa, tryb, ilosc, cena = "Nowa pozycja", "Ilość ręczna", 1, 0
         self.blok = True
         i = self.t.rowCount(); self.t.insertRow(i)
-        self.t.setItem(i, 0, QTableWidgetItem(nazwa))
-        cb = QComboBox(); cb.addItems(tryby_liczenia()); cb.setCurrentText(tryb)
+        it_n = QTableWidgetItem(nazwa); it_n.setData(Qt.UserRole, baza); self.t.setItem(i, 0, it_n)
+        cb = QComboBox(); cb.addItems(tryby_liczenia([PREFIKS_GRUPY + g for g in getattr(self, "grupy", {})])); cb.setCurrentText(tryb)
         cb.currentTextChanged.connect(lambda *_: self.przelicz())
         self.t.setCellWidget(i, 1, cb)
         self.t.setItem(i, 2, QTableWidgetItem(fmt(ilosc or 0)))
@@ -5222,7 +5345,20 @@ class OknoZestawienia(QWidget):
 
     def zmiana(self, i, j):
         if not self.blok and j in (2, 3):
+            if j == 3:
+                self.zapamietaj_cene(i)
             self.przelicz()
+
+    def zapamietaj_cene(self, i):
+        """Wpisana cena zostaje zapamiętana: dla nazwy pomieszczeń (np. ADM) albo dla pozycji o tej nazwie."""
+        c = num(self.t.item(i, 3).text())
+        if c is None:
+            return
+        tryb = self.t.cellWidget(i, 1).currentText() if self.t.cellWidget(i, 1) else ""
+        if tryb.startswith(PREFIKS_GRUPY):
+            self.db.x("INSERT OR REPLACE INTO ceny_grup(grupa, cena) VALUES(?,?)", (tryb[len(PREFIKS_GRUPY):], c))
+        else:
+            self.db.x("UPDATE zest_pozycje SET cena=? WHERE nazwa=?", (c, self.t.item(i, 0).text()))
 
     def przelicz(self):
         self.blok = True
@@ -5247,9 +5383,19 @@ class OknoZestawienia(QWidget):
 
     def zapisz_dom(self):
         self.db.c.execute("DELETE FROM zest_pozycje")
+        byla_grupa = False
+        poz = 0
         for i, (n, t, il, c, w) in enumerate(self.wiersze()):
+            if t.startswith(PREFIKS_GRUPY):
+                self.db.c.execute("INSERT OR REPLACE INTO ceny_grup(grupa, cena) VALUES(?,?)", (t[len(PREFIKS_GRUPY):], num(c) or 0))
+                if byla_grupa:
+                    continue
+                byla_grupa = True
+                n = self.t.item(i, 0).data(Qt.UserRole) or n.rsplit(" – ", 1)[0]
+                t = TRYB_GRUPY
             self.db.c.execute("INSERT INTO zest_pozycje(nazwa,tryb,ilosc,cena,poz) VALUES(?,?,?,?,?)",
-                              (n, t, num(il) if t == "Ilość ręczna" else 0, num(c) or 0, i))
+                              (n, t, num(il) if t == "Ilość ręczna" else 0, num(c) or 0, poz))
+            poz += 1
         self.db.c.commit()
         QMessageBox.information(self, APP, "Zapisano. Te pozycje i ceny będą proponowane w kolejnych zestawieniach.")
 
@@ -5586,6 +5732,8 @@ class Glowne(QMainWindow):
         n.addAction("Miejsce bazy danych (lokalnie / OneDrive)…", self.miejsce_bazy)
         n.addAction("Wskaż inny plik bazy…", self.zmien_baze)
         n.addAction("Moje imię i nazwisko (Utworzony przez)…", self.uzytkownik)
+        n.addSeparator()
+        n.addAction("Aktualność norm (katalog PKN)…", lambda: OknoAktualnosciNorm(self, self.db).exec())
         p = mb.addMenu("Pomoc")
         p.addAction("Aktualizuj", lambda: self.aktualizacje(False))
         p.addAction("O programie", lambda: QMessageBox.about(self, APP, f"{APP} {WERSJA}\nProtokoły z pomiarów elektrycznych.\n\nBaza: {self.db.sciezka}"))
@@ -5609,6 +5757,8 @@ class Glowne(QMainWindow):
         self.b_akt.triggered.connect(lambda: self.aktualizacje(False)); tb.addAction(self.b_akt)
         self._sygnal = _Sygnal(); self._sygnal.gotowe.connect(lambda: self.aktualizacje(True))
         QTimer.singleShot(3000, lambda: threading.Thread(target=self._sprawdz_w_tle, daemon=True).start())
+        self._sygnal_normy = _Sygnal(); self._sygnal_normy.gotowe.connect(self._pokaz_info_normy)
+        QTimer.singleShot(8000, self._normy_co_miesiac)
         self.karty = QTabWidget(); self.karty.setTabsClosable(True); self.karty.tabCloseRequested.connect(self.zamknij_idx)
         self.lista = ListaProtokolow(self, self.db)
         self.karty.addTab(self.lista, "Kartoteka protokołów")
@@ -5618,6 +5768,34 @@ class Glowne(QMainWindow):
         self._timer_autozapis = QTimer(self)
         self._timer_autozapis.timeout.connect(self._wykonaj_autozapis)
         self._konfiguruj_autozapis()
+
+    def _normy_co_miesiac(self):
+        """Raz na 30 dni sprawdza normy w tle; przy zmianach – informacja na pasku i okienko."""
+        d = wczytaj_ustawienia().get("normy_data")
+        try:
+            if d and (datetime.date.today() - datetime.date.fromisoformat(d)).days < 30:
+                return
+        except ValueError:
+            pass
+        normy = normy_z_szablonow(self.db)
+
+        def praca():
+            wyniki = []
+            for i, (nr, wyd) in enumerate(sorted(normy.items())):
+                stan, opis = sprawdz_norme(nr, wyd)
+                wyniki.append((nr, wyd, stan, opis))
+                if stan == "blad" and i == 0:
+                    return  # brak internetu – spróbuj przy następnym uruchomieniu
+            zapisz_wyniki_norm(wyniki)
+            if any(x[2] in ("nowsza", "wycofana") for x in wyniki):
+                self._sygnal_normy.gotowe.emit()
+        threading.Thread(target=praca, daemon=True).start()
+
+    def _pokaz_info_normy(self):
+        n = sum(1 for x in wczytaj_ustawienia().get("normy_wyniki", []) if x[2] in ("nowsza", "wycofana"))
+        self.statusBar().showMessage(f"Normy do sprawdzenia w szablonach: {n} – Narzędzia → Aktualność norm (katalog PKN)")
+        if pytaj(self, f"Sprawdzono normy w katalogu PKN: {n} ma nowsze wydanie albo jest wycofana.\n\nPokazać listę?"):
+            OknoAktualnosciNorm(self, self.db).exec()
 
     def _sprawdz_w_tle(self):
         try:
@@ -5838,6 +6016,114 @@ class Glowne(QMainWindow):
         subprocess.Popen([cel, "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS"])
         self._bez_pytania = True
         QApplication.quit()
+
+
+# ============================================================ AKTUALNOŚĆ NORM (katalog PKN)
+WZOR_NORMY = re.compile(r"(PN(?:-[A-Z]+)+(?: IEC)? ?\d+(?:-\d+)*)(?::(\d{4})(?:-(\d{2}))?)?")
+
+
+def normy_z_szablonow(db):
+    """Numery norm z szablonów: {numer bez roku: wydanie z szablonu albo ''}."""
+    wynik = {}
+    for r in db.q("SELECT tresc FROM szablony"):
+        for m in WZOR_NORMY.finditer(r["tresc"] or ""):
+            nr = m.group(1).strip()
+            wyd = (m.group(2) or "") + ("-" + m.group(3) if m.group(3) else "")
+            if nr.count("-") < 2 and not re.search(r"\d{3,}", nr):
+                continue
+            if nr not in wynik or (wyd and wyd > wynik[nr]):
+                wynik[nr] = wyd
+    return wynik
+
+
+def sprawdz_norme(nr, wydanie, timeout=12):
+    """Szuka normy w katalogu PKN i zwraca (stan, opis). Stan: ok / nowsza / wycofana / brak / blad."""
+    import urllib.parse
+    url = "https://sklep.pkn.pl/catalogsearch/result/?q=" + urllib.parse.quote(nr)
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0 (ProtokolyPomiarow)"})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            surowe = r.read().decode("utf-8", "replace")
+    except Exception as ex:
+        return "blad", f"nie udało się połączyć z katalogiem PKN ({type(ex).__name__})"
+    tekst = html.unescape(re.sub(r"<[^>]+>", " ", surowe))
+    tekst = re.sub(r"[\u2010\u2011\u2012\u2013]", "-", tekst)
+    tekst = re.sub(r"\s+", " ", tekst)
+    wzor = re.escape(nr).replace("\\ ", " ?").replace("\\-", "-") + r":(\d{4})(?:-(\d{2}))?(?![\d-]*\d)"
+    wyd = set()
+    for m in re.finditer(wzor, tekst):
+        wyd.add(m.group(1) + ("-" + m.group(2) if m.group(2) else ""))
+    if not wyd:
+        return "brak", "nie znaleziono w katalogu (sprawdź ręcznie na sklep.pkn.pl)"
+    najnowsze = max(wyd)
+    if not wydanie:
+        return "info", f"w szablonie bez roku – najnowsze wydanie w katalogu: {nr}:{najnowsze}"
+    if najnowsze > wydanie:
+        return "nowsza", f"jest nowsze wydanie: {nr}:{najnowsze} (masz {nr}:{wydanie})"
+    poz = tekst.find(f"{nr}:{wydanie}")
+    if poz >= 0 and re.search(r"wycofan", tekst[poz:poz + 200], re.I):
+        return "wycofana", f"{nr}:{wydanie} – w katalogu oznaczona jako wycofana"
+    return "ok", "aktualna"
+
+
+class OknoAktualnosciNorm(QDialog):
+    """Sprawdza normy z szablonów w katalogu PKN. Niczego nie zmienia – tylko pokazuje, co warto poprawić."""
+    def __init__(self, rodzic, db, wyniki=None):
+        super().__init__(rodzic)
+        self.db = db
+        self.setWindowTitle("Aktualność norm – katalog PKN")
+        self.resize(980, 560)
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("Program sprawdza w katalogu PKN normy z Twoich szablonów. <b>Niczego sam nie zmienia</b> – "
+                             "poprawki wpisujesz w Szablony → Edytuj.<br><i>To nie jest oficjalna usługa PKN: jeśli przy normie "
+                             "jest „nie znaleziono” albo „nie udało się”, sprawdź ją ręcznie na sklep.pkn.pl.</i>"))
+        self.t = QTableWidget(0, 3); self.t.setHorizontalHeaderLabels(["Norma", "Wydanie w szablonie", "Wynik"])
+        self.t.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch); self.t.setColumnWidth(0, 220); self.t.setColumnWidth(1, 150)
+        self.t.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        lay.addWidget(self.t)
+        self.pods = QLabel(); lay.addWidget(self.pods)
+        h = QHBoxLayout(); h.addWidget(btn("Sprawdź teraz", self.sprawdz, QStyle.SP_BrowserReload))
+        self.tylko = QCheckBox("Pokaż tylko do sprawdzenia"); self.tylko.setChecked(True); self.tylko.toggled.connect(self.pokaz); h.addWidget(self.tylko)
+        h.addStretch(); bb = QDialogButtonBox(QDialogButtonBox.Close); bb.rejected.connect(self.reject); h.addWidget(bb)
+        lay.addLayout(h)
+        self.wyniki = wyniki if wyniki is not None else wczytaj_ustawienia().get("normy_wyniki", [])
+        self.pokaz()
+
+    def pokaz(self):
+        kolor = {"ok": "#2E7D32", "nowsza": "#C65911", "wycofana": "#C00000", "brak": "#777", "blad": "#777", "info": "#1F4E79"}
+        w = [x for x in self.wyniki if not self.tylko.isChecked() or x[2] in ("nowsza", "wycofana", "brak", "blad", "info")]
+        self.t.setRowCount(len(w))
+        for i, (nr, wyd, stan, opis) in enumerate(w):
+            for j, v in enumerate([nr, wyd or "(bez roku)", opis]):
+                it = QTableWidgetItem(v); it.setForeground(QBrush(QColor(kolor.get(stan, "black")))); self.t.setItem(i, j, it)
+        u = wczytaj_ustawienia()
+        n = sum(1 for x in self.wyniki if x[2] in ("nowsza", "wycofana"))
+        self.pods.setText((f"Ostatnie sprawdzenie: {u.get('normy_data', '—')}. " if self.wyniki else "Jeszcze nie sprawdzano. ") +
+                          (f"<b>Do poprawienia: {n}</b>" if n else ""))
+
+    def sprawdz(self):
+        normy = normy_z_szablonow(self.db)
+        pd = QProgressDialog("Sprawdzanie norm w katalogu PKN…", "Przerwij", 0, len(normy), self)
+        pd.setWindowModality(Qt.WindowModal); pd.setMinimumDuration(0)
+        wyniki = []
+        for i, (nr, wyd) in enumerate(sorted(normy.items())):
+            pd.setValue(i); pd.setLabelText(f"Sprawdzanie: {nr}"); QApplication.processEvents()
+            if pd.wasCanceled():
+                break
+            stan, opis = sprawdz_norme(nr, wyd)
+            wyniki.append((nr, wyd, stan, opis))
+            if stan == "blad" and i == 0:
+                break  # brak połączenia – nie męcz dalej
+        pd.setValue(len(normy))
+        zapisz_wyniki_norm(wyniki)
+        self.wyniki = wyniki; self.pokaz()
+
+
+def zapisz_wyniki_norm(wyniki):
+    u = wczytaj_ustawienia()
+    u["normy_wyniki"] = [list(x) for x in wyniki]
+    u["normy_data"] = datetime.date.today().isoformat()
+    zapisz_ustawienia(u)
 
 
 def najnowsze_wydanie():
