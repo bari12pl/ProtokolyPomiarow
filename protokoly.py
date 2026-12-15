@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.32"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.33"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -1831,6 +1831,11 @@ class TabelaPomiarow(QTableWidget):
         super().__init__()
         self.panel = panel
 
+    def resizeEvent(self, ev):
+        super().resizeEvent(ev)
+        if hasattr(self.panel, "_dopasuj_kolumny"):
+            self.panel._dopasuj_kolumny(z_resize=True)
+
     def closeEditor(self, editor, hint):
         r, c = self.currentRow(), self.currentColumn()
         super().closeEditor(editor, hint)
@@ -2165,12 +2170,15 @@ class PanelTabeli(QWidget):
         self.tytul = QLabel(); f = self.tytul.font(); f.setBold(True); f.setPointSize(f.pointSize() + 1); self.tytul.setFont(f)
         lay.addWidget(self.tytul)
 
-        # Wiersz parametrów tabeli + opcja przejścia Enterem po prawej stronie (zawsze widoczna)
+        # Wiersz parametrów tabeli + opcja przejścia Enterem po prawej stronie
         par_row = QHBoxLayout()
+        par_row.setSpacing(6)
         self.par_box = QHBoxLayout()
+        self.par_box.setSpacing(6)
         par_row.addLayout(self.par_box)
-        par_row.addStretch()
+        par_row.addStretch(1)
         self.enter_w_dol = QCheckBox("Enter → następny wiersz"); self.enter_w_dol.setChecked(True)
+        self.enter_w_dol.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
         par_row.addWidget(self.enter_w_dol)
         lay.addLayout(par_row)
 
@@ -2252,11 +2260,109 @@ class PanelTabeli(QWidget):
             sc = QShortcut(QKeySequence(klaw), self.t)
             sc.setContext(Qt.WidgetShortcut)
             sc.activated.connect(funkcja)
-        lay.addWidget(self.t)
-        lay.addWidget(QLabel("1 klik zaznacza, ponowny klik na zaznaczoną nazwę pozwala ją edytować, szybki dwuklik wchodzi do wyboru. "
-                             "PPM na wierszu otwiera menu (Powiel Ctrl+D, Kreator F6, Usuń F8)."))
+        self.t.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Expanding)
+        self.t.horizontalHeader().setMinimumSectionSize(34)
+        self._dopasowuje_kolumny = False
+        self._reczna_szerokosc = False
+        self._ost_szer_widoku = 0
+        self.t.horizontalHeader().sectionResized.connect(self._on_section_resized)
+        lay.addWidget(self.t, 1)
+        lbl_info = QLabel("1 klik zaznacza, ponowny klik na zaznaczoną nazwę pozwala ją edytować, szybki dwuklik wchodzi do wyboru. "
+                          "PPM na wierszu otwiera menu (Powiel Ctrl+D, Kreator F6, Usuń F8).")
+        lbl_info.setWordWrap(True)
+        lbl_info.setSizePolicy(QSizePolicy.Ignored, QSizePolicy.Minimum)
+        lbl_info.setStyleSheet("color: #555;")
+        lay.addWidget(lbl_info)
         self.par_ed = {}
         self.blok = False
+
+    def _on_section_resized(self, idx, old_w, new_w):
+        if not self._dopasowuje_kolumny and not self.blok:
+            self._reczna_szerokosc = True
+
+    def _dopasuj_kolumny(self, z_resize=False):
+        if self.w is None or self.t.columnCount() == 0 or self._dopasowuje_kolumny:
+            return
+        avail = self.t.viewport().width()
+        if avail <= 50:
+            return
+        d = TYPY[self.w["typ"]]
+        kol = d["kol"]
+        n_cols = len(kol) + 1
+        if self.t.columnCount() != n_cols:
+            return
+
+        idx_nazwa = None
+        idx_uw = None
+        for j, k in enumerate(kol, 1):
+            if k[0] == "nazwa":
+                idx_nazwa = j
+            elif k[0] == "uw":
+                idx_uw = j
+
+        self._dopasowuje_kolumny = True
+        try:
+            # Jeśli użytkownik sam przeciągnął granicę kolumny, przy zmianie okna skalujemy proporcjonalnie tylko kolumny elastyczne
+            if z_resize and self._reczna_szerokosc and self._ost_szer_widoku > 0:
+                delta = avail - self._ost_szer_widoku
+                if delta != 0 and idx_nazwa is not None:
+                    if idx_uw is not None:
+                        d_naz = int(round(delta * 0.7))
+                        d_uw = delta - d_naz
+                        nw = max(120, self.t.columnWidth(idx_nazwa) + d_naz)
+                        uw = max(80, self.t.columnWidth(idx_uw) + d_uw)
+                        self.t.setColumnWidth(idx_nazwa, nw)
+                        self.t.setColumnWidth(idx_uw, uw)
+                    else:
+                        nw = max(120, self.t.columnWidth(idx_nazwa) + delta)
+                        self.t.setColumnWidth(idx_nazwa, nw)
+                self._ost_szer_widoku = avail
+                return
+
+            jest_ri_duzo = len(kol) >= 12
+            fixed_widths = {0: 38}
+            for j, k in enumerate(kol, 1):
+                kid = k[0]
+                if kid in ("nazwa", "uw"):
+                    continue
+                if kid == "typ":
+                    fixed_widths[j] = 125
+                elif kid in ("rodz", "ciag", "wynik"):
+                    fixed_widths[j] = 74
+                else:
+                    fixed_widths[j] = 64 if jest_ri_duzo else 74
+
+            min_nazwa = 160
+            min_uw = 110 if idx_uw is not None else 0
+            suma_stalych = sum(fixed_widths.values())
+            suma_min = suma_stalych + min_nazwa + min_uw
+
+            if avail > suma_min:
+                extra = avail - suma_min
+                if idx_nazwa is not None and idx_uw is not None:
+                    extra_naz = int(round(extra * 0.68))
+                    extra_uw = extra - extra_naz
+                    w_nazwa = min_nazwa + extra_naz
+                    w_uw = min_uw + extra_uw
+                elif idx_nazwa is not None:
+                    w_nazwa = min_nazwa + extra
+                    w_uw = 0
+                else:
+                    w_nazwa = min_nazwa
+                    w_uw = min_uw + extra
+            else:
+                w_nazwa = min_nazwa
+                w_uw = min_uw
+
+            for c_idx, cw in fixed_widths.items():
+                self.t.setColumnWidth(c_idx, cw)
+            if idx_nazwa is not None:
+                self.t.setColumnWidth(idx_nazwa, w_nazwa)
+            if idx_uw is not None:
+                self.t.setColumnWidth(idx_uw, w_uw)
+            self._ost_szer_widoku = avail
+        finally:
+            self._dopasowuje_kolumny = False
 
     def laduj(self, w):
         self.w = w
@@ -2279,7 +2385,9 @@ class PanelTabeli(QWidget):
         self.par_ed = {}
         w.setdefault("params", {})
         for k, etyk, opcje, dom in d["params"]:
-            self.par_box.addWidget(QLabel(etyk))
+            lbl_p = QLabel(etyk)
+            lbl_p.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
+            self.par_box.addWidget(lbl_p)
             if opcje:
                 e = QComboBox(); e.setEditable(True); e.addItems(opcje)
             else:
@@ -2287,22 +2395,22 @@ class PanelTabeli(QWidget):
             e.setCurrentText(str(w["params"].get(k, dom)))
             w["params"].setdefault(k, dom)
             e.currentTextChanged.connect(lambda v, k=k: self.zmiana_param(k, v))
-            e.setMinimumWidth(80)
+            e.setMinimumWidth(64)
+            e.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
             self.par_box.addWidget(e)
             self.par_ed[k] = e
-        self.par_box.addStretch()
         kol = d["kol"]
+        self._reczna_szerokosc = False
+        self._ost_szer_widoku = 0
         self.t.blockSignals(True)
         self.t.clear()
         self.t.setColumnCount(len(kol) + 1)
         self.t.setHorizontalHeaderLabels(["Lp"] + [k[1] for k in kol])
         self.t.horizontalHeader().setSectionResizeMode(QHeaderView.Interactive)
-        self.t.setColumnWidth(0, 40); self.t.setColumnWidth(1, 220)
-        for j, k in enumerate(kol, 1):
-            if k[0] != "nazwa":
-                self.t.setColumnWidth(j, 140 if k[0] in ("typ", "uw") else 78)
         self.t.blockSignals(False)
+        self._dopasuj_kolumny(z_resize=False)
         self.wypelnij()
+        QTimer.singleShot(0, lambda: self._dopasuj_kolumny(z_resize=False))
 
     def zmiana_param(self, k, v):
         if self.w is None:
