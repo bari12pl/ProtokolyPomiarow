@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.61"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.62"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -6347,7 +6347,7 @@ class Glowne(QMainWindow):
 
 
 # ============================================================ AKTUALNOŚĆ NORM (katalog PKN)
-WZOR_NORMY = re.compile(r"(PN(?:-[A-Z]+)+(?: IEC)? ?\d+(?:-\d+)*)(?::(\d{4})(?:-(\d{2}))?)?")
+WZOR_NORMY = re.compile(r"(PN(?:-[A-Z]+)+(?: IEC)? ?\d+(?:-\d+)*(?: ?S\d+)?)(?::(\d{4})(?:-(\d{2}))?)?")  # „S2” – np. PN-HD 308 S2
 
 
 def normy_z_szablonow(db):
@@ -6419,6 +6419,9 @@ def sprawdz_norme(nr, wydanie, timeout=10):
     for m in re.finditer(wzor, tekst):
         wyd.add(m.group(1) + ("-" + m.group(2) if m.group(2) else ""))
     if not wyd:
+        # zapis całej serii (np. „PN-HD 60364”, „PN-EN 61557”) – w katalogu są tylko jej części (-1, -4-41…)
+        if re.search(re.escape(nr).replace("\\ ", " ?").replace("\\-", "-") + r"-\d+[\d-]*:\d{4}", tekst):
+            return "seria", "zapis całej serii (bez numeru części) – nie sprawdza się pojedynczo; aktualne są jej części"
         return "brak", "nie znaleziono w katalogu (sprawdź ręcznie na sklep.pkn.pl)"
     najnowsze = max(wyd)
     if not wydanie:
@@ -6444,6 +6447,7 @@ SONDA_PKN_MIN = 5      # co ile minut w czasie blokady sprawdzać (jednym lekkim
 MAKS_BLOKADA_MIN = 120 # dłużej program nie czeka – reszta zostaje „nie sprawdzono”
 OPIS_NIESPRAWDZONEJ = "nie sprawdzono – kliknij „Sprawdź pozostałe”; dwuklik otwiera normę w przeglądarce"
 STANY_NIESPRAWDZONE = ("nie", "blad")
+STANY_PONOW = ("nie", "blad", "brak")  # „Sprawdź pozostałe” sprawdza też jeszcze raz nieznalezione
 
 
 def _spij(sekundy, czy_stop, co_sekunde=None):
@@ -6596,7 +6600,7 @@ class OknoAktualnosciNorm(QDialog):
         self.pokaz()
 
     def pokaz(self):
-        kolor = {"ok": "#2E7D32", "nowsza": "#C65911", "wycofana": "#C00000", "brak": "#777", "blad": "#777", "info": "#1F4E79", "nie": "#777"}
+        kolor = {"ok": "#2E7D32", "nowsza": "#C65911", "wycofana": "#C00000", "brak": "#777", "blad": "#777", "info": "#1F4E79", "nie": "#777", "seria": "#999"}
         # „Pokaż tylko do sprawdzenia”: do poprawienia, nieznalezione i niesprawdzone; „bez roku” (informacja) ukryte
         w = [x for x in self.wyniki if not self.tylko.isChecked() or x[2] in ("nowsza", "wycofana", "brak", "blad", "nie")]
         self.t.setRowCount(len(w))
@@ -6608,7 +6612,7 @@ class OknoAktualnosciNorm(QDialog):
         u = wczytaj_ustawienia()
         n = sum(1 for x in self.wyniki if x[2] in ("nowsza", "wycofana"))
         nie = sum(1 for x in self.wyniki if x[2] in STANY_NIESPRAWDZONE)
-        self.b_poz.setEnabled(nie > 0)
+        self.b_poz.setEnabled(any(x[2] in STANY_PONOW for x in self.wyniki))
         self.pods.setText((f"Ostatnie sprawdzenie: {u.get('normy_data', '—')}. " if u.get("normy_data") else "Jeszcze nie sprawdzano. ") +
                           (f"<b>Do poprawienia: {n}.</b> " if n else "") +
                           (f"Nie sprawdzono jeszcze: {nie} z {len(self.wyniki)}." if nie else ""))
@@ -6622,8 +6626,8 @@ class OknoAktualnosciNorm(QDialog):
             return
         if tylko_pozostale:
             stan = {x[0]: x[2] for x in self.wyniki}
-            lista = [x for x in wszystkie if stan.get(x[0], "nie") in STANY_NIESPRAWDZONE]
-            self._stare = [x for x in self.wyniki if x[2] not in STANY_NIESPRAWDZONE]
+            lista = [x for x in wszystkie if stan.get(x[0], "nie") in STANY_PONOW]
+            self._stare = [x for x in self.wyniki if x[2] not in STANY_PONOW]
         else:
             lista, self._stare = wszystkie, []
         if not lista:
