@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (
     QTableWidget, QTableWidgetItem, QHeaderView, QAbstractItemView, QPushButton, QToolButton, QLabel, QLineEdit,
     QComboBox, QDateEdit, QTextEdit, QPlainTextEdit, QTreeWidget, QTreeWidgetItem, QStackedWidget, QDialog,
     QDialogButtonBox, QMessageBox, QTabWidget, QMenu, QListWidget, QListWidgetItem, QGroupBox, QFileDialog,
-    QInputDialog, QDoubleSpinBox, QSpinBox, QCheckBox, QStyle, QToolBar, QSizePolicy, QFrame, QProgressDialog, QAbstractItemDelegate)
+    QInputDialog, QDoubleSpinBox, QSpinBox, QCheckBox, QStyle, QToolBar, QSizePolicy, QFrame, QProgressDialog, QAbstractItemDelegate, QScrollArea)
 from PySide6.QtPrintSupport import QPrinter, QPrintPreviewDialog
 
 REPO = "bari12pl/ProtokolyPomiarow"
@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.58"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.59"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -4852,21 +4852,20 @@ class EdycjaProtokolu(QWidget):
 
     def opcje_wydruku(self):
         p = self.db.q1("SELECT * FROM protokoly WHERE id=?", (self.pid,))
-        d = DialogOpcjiDruku(self, opcje_druku(p))
+        d = DialogOpcjiDruku(self, opcje_druku(p, self.db), self.db)
         if d.exec():
-            w = json.dumps(d.wynik())
-            nowe = dict(d.wynik())
+            wyn = d.wynik()
+            dd = druk_programu(self.db)
+            if d.dom.isChecked():
+                dd.update(wyn)
+            else:
+                # miejsce druku norm zawsze zapamiętywane dla następnych protokołów
+                dd.update({k: wyn[k] for k in ("dok_miejsce", "dok_strona")})
+            self.db.x("INSERT OR REPLACE INTO meta VALUES('druk_domyslny', ?)", (json.dumps(dd),))
+            nowe = zmiany_wzgledem_programu(wyn, self.db)
             if opcje_druku(p).get("dok_domyslne_ok"):
                 nowe["dok_domyslne_ok"] = True  # zachowaj znacznik „dokumenty domyślne już dodane”
             self.db.x("UPDATE protokoly SET opcje_druku=? WHERE id=?", (json.dumps(nowe), self.pid))
-            if d.dom.isChecked():
-                self.db.x("INSERT OR REPLACE INTO meta VALUES('druk_domyslny', ?)", (w,))
-            else:
-                # miejsce druku norm zawsze zapamiętywane dla następnych protokołów
-                r = self.db.q1("SELECT wartosc FROM meta WHERE klucz='druk_domyslny'")
-                dd = json.loads(r["wartosc"]) if r and r["wartosc"] else dict(DRUK_DOMYSLNY)
-                dd.update({k: d.wynik()[k] for k in ("dok_miejsce", "dok_strona")})
-                self.db.x("INSERT OR REPLACE INTO meta VALUES('druk_domyslny', ?)", (json.dumps(dd),))
 
     def podglad(self):
         if self.zmiany:
@@ -4934,7 +4933,7 @@ def html_protokolu(db, pid, strony=None):
                      WHERE p.prot_id=? ORDER BY p.poz""", (pid,))
     wyk = [r["nazwisko"] for r in wyk_r]
     pieczatki = "".join(f'<img src="pieczatka_{r["id"]}" width="190">&nbsp;&nbsp;&nbsp;' for r in wyk_r if r["ma"]) \
-        if opcje_druku(db.q1("SELECT opcje_druku FROM protokoly WHERE id=?", (pid,)))["pieczatki"] else ""
+        if czy_drukuj(opcje_druku(p, db), "pieczatki") else ""
     mier = db.q("""SELECT m.* FROM prot_mierniki p JOIN mierniki m ON m.id=p.miernik_id WHERE p.prot_id=? ORDER BY p.poz""", (pid,))
     dok = [dict(d, tresc=tr) for d, tr, _ in dokumenty_do_druku(db.q("SELECT * FROM prot_dokumenty WHERE prot_id=? ORDER BY poz", (pid,)), typy_uzyte) if tr is not None]
     css = """<style>
@@ -4950,23 +4949,32 @@ def html_protokolu(db, pid, strony=None):
       .nie{color:#C00000; font-weight:bold}
       table.m td, table.m th{font-size:7pt; padding:1px 2px}
     </style>"""
+    op = opcje_druku(p, db)
+    D = lambda k: czy_drukuj(op, k)
     h = [f"<html><head>{css}</head><body>"]
+    cos_jest = [False]  # czy coś już wydrukowano – podział strony ma sens dopiero po czymś
+
+    def podzial(nowa):
+        wynik = ' style="page-break-before:always"' if nowa and cos_jest[0] else ""
+        cos_jest[0] = True
+        return wynik
     # --- strona tytułowa
-    h.append("<br><br><br>")
-    h.append(f'<h1>Protokół z pomiarów elektrycznych<br>nr {e(p["numer"])}</h1><br><br>')
-    h.append('<p style="font-size:16pt; margin-left:40px">' + "<br>".join(e(TYPY[t]["tytul"]) for t in typy_uzyte) + "</p><br>")
-    h.append('<p style="font-size:16pt; margin-left:40px">Zleceniodawca</p>')
-    h.append(f'<p align="center"><span style="font-size:17pt; font-weight:bold">{e(p["zlec_nazwa"])}<br>{e(p["zlec_adres"])}</span></p><br>')
-    h.append('<p style="font-size:16pt; margin-left:40px">Obiekt</p>')
-    h.append(f'<p align="center"><span style="font-size:17pt; font-weight:bold">{e(p["obiekt_nazwa"])}<br>{e(p["lokalizacja"])}</span></p><br>')
-    h.append(f'<table style="font-size:16pt; margin-left:40px" cellpadding="3"><tr><td width="330">Data wykonywania pomiarów:</td>'
-             f'<td>{e(fmt_data(p["data_bad"]))}</td></tr><tr><td>Rodzaj pomiarów:</td><td>{e(p["rodzaj"])}</td></tr></table><br><br>')
-    h.append(f'<p style="font-size:16pt; margin-left:40px">Data następnych pomiarów<br>&nbsp;&nbsp;Nie później niż {e(fmt_data(p["nastepne"]))}</p><br>')
-    h.append(f'<p style="font-size:16pt; margin-left:40px">Pomiary wykonali<br>' + "<br>".join(e(x) for x in wyk) + "</p>")
-    if pieczatki:
-        h.append(f'<p style="margin-left:40px">{pieczatki}</p>')
+    if D("tytul"):
+        cos_jest[0] = True
+        h.append("<br><br><br>")
+        h.append(f'<h1>Protokół z pomiarów elektrycznych<br>nr {e(p["numer"])}</h1><br><br>')
+        h.append('<p style="font-size:16pt; margin-left:40px">' + "<br>".join(e(TYPY[t]["tytul"]) for t in typy_uzyte) + "</p><br>")
+        h.append('<p style="font-size:16pt; margin-left:40px">Zleceniodawca</p>')
+        h.append(f'<p align="center"><span style="font-size:17pt; font-weight:bold">{e(p["zlec_nazwa"])}<br>{e(p["zlec_adres"])}</span></p><br>')
+        h.append('<p style="font-size:16pt; margin-left:40px">Obiekt</p>')
+        h.append(f'<p align="center"><span style="font-size:17pt; font-weight:bold">{e(p["obiekt_nazwa"])}<br>{e(p["lokalizacja"])}</span></p><br>')
+        h.append(f'<table style="font-size:16pt; margin-left:40px" cellpadding="3"><tr><td width="330">Data wykonywania pomiarów:</td>'
+                 f'<td>{e(fmt_data(p["data_bad"]))}</td></tr><tr><td>Rodzaj pomiarów:</td><td>{e(p["rodzaj"])}</td></tr></table><br><br>')
+        h.append(f'<p style="font-size:16pt; margin-left:40px">Data następnych pomiarów<br>&nbsp;&nbsp;Nie później niż {e(fmt_data(p["nastepne"]))}</p><br>')
+        h.append(f'<p style="font-size:16pt; margin-left:40px">Pomiary wykonali<br>' + "<br>".join(e(x) for x in wyk) + "</p>")
+        if pieczatki:
+            h.append(f'<p style="margin-left:40px">{pieczatki}</p>')
     # --- plan wyników (kolejność, nagłówki, nowe strony) – wspólny dla spisu treści i wydruku
-    op = opcje_druku(p)
     tab = [(o, t) for o, t in tabele if t["wiersze"]]
     if op["kolejnosc"] == "rodzaje":
         kol_typ = {t: i for i, t in enumerate(KOLEJNOSC_TYPOW)}
@@ -4997,28 +5005,37 @@ def html_protokolu(db, pid, strony=None):
                 nag.append(("h3", tytul, k, op["strona_typ"] and n > 0)); spis.append((2 if o is not None else 1, tytul, k))
         ost_o, ost_typ = o, t["typ"]
         plan.append((o, t, nag))
-    # --- spis treści + nagłówek
-    h.append('<p style="page-break-before:always"></p>')
-    h.append(f'<p style="text-align:right">Data dokumentu: {e(fmt_data(p["data_prot"]))}</p>')
-    h.append(f'<h1 style="font-size:15pt">Protokół nr {e(p["numer"])}</h1><p style="text-align:center">{e(p["rodzaj"])}</p>')
-    wc = "\u00a0" * 5
+    # --- numery rozdziałów: tylko części, które się drukują
     na_pocz = op.get("dok_miejsce") == "poczatek"
-    n_wyn = 3 + (len(dok) if na_pocz else 0)
-    n_dok = lambda i: (3 + i) if na_pocz else (4 + i)
-    poz = [("1. Nagłówek", "nag", 0), ("2. Uwagi oraz wnioski", "uw", 0)]
-    if na_pocz:
-        poz += [(f"{n_dok(i)}. {d['tytul']}", f"d_{i}", 0) for i, d in enumerate(dok)]
-    poz += [(f"{n_wyn}. Wyniki pomiarów", "wyn", 0)]
-    poz += [(wc * lv + ("– " if lv == 2 or op["kolejnosc"] == "rodzaje" and lv == 1 else "") + tx, k, lv) for lv, tx, k in spis]
-    if not na_pocz:
-        poz += [(f"{n_dok(i)}. {d['tytul']}", f"d_{i}", 0) for i, d in enumerate(dok)]
+    if not D("dok"):
+        dok = []
+    kolej = [k for k in ("nag", "uw") if D(k) or (k == "nag" and D("mier"))]
+    kolej += [f"d_{i}" for i in range(len(dok))] if na_pocz else []
+    kolej += ["wyn"] if D("wyn") and plan else []
+    kolej += [] if na_pocz else [f"d_{i}" for i in range(len(dok))]
+    numery = {k: i + 1 for i, k in enumerate(kolej)}
+    NR = (lambda k: f"{numery[k]}. ") if D("num_rozdz") else (lambda k: "")
+    nazwy = {"nag": "Nagłówek", "uw": "Uwagi oraz wnioski", "wyn": "Wyniki pomiarów"}
+    nazwy.update({f"d_{i}": d["tytul"] for i, d in enumerate(dok)})
+    wc = "\u00a0" * 5
+    poz = []
+    for k in kolej:
+        poz.append((NR(k) + nazwy[k], k, 0))
+        if k == "wyn":
+            poz += [(wc * lv + ("– " if lv == 2 or op["kolejnosc"] == "rodzaje" and lv == 1 else "") + tx, kk, lv) for lv, tx, kk in spis]
+    # --- nagłówek protokołu (data dokumentu, numer) na początku drugiej części
+    glowka = [f'<p style="text-align:right">Data dokumentu: {e(fmt_data(p["data_prot"]))}</p>',
+              f'<h1 style="font-size:15pt">Protokół nr {e(p["numer"])}</h1><p style="text-align:center">{e(p["rodzaj"])}</p>']
+    if D("spis") or kolej:
+        h.append(f'<p{podzial(True)}></p>' if D("tytul") else "")
+        if D("glowka"):
+            h.extend(glowka)
 
     def dokumenty_html():
         out = []
         for i, d in enumerate(dok):
-            nowa = op.get("dok_strona") or i == 0
-            styl = ' style="page-break-before:always"' if nowa else ''
-            out.append("<h2" + styl + ">" + A("d_" + str(i)) + f"{n_dok(i)}. " + e(d["tytul"]) + "</h2>")
+            nowa = op.get("dok_strona") or (i == 0 and op.get("nowa_dok", True))
+            out.append("<h2" + podzial(nowa) + ">" + A("d_" + str(i)) + NR(f"d_{i}") + e(d["tytul"]) + "</h2>")
             tresc = d["tresc"] or ""
             if tresc.startswith(d["tytul"]):
                 tresc = tresc[len(d["tytul"]):].lstrip()
@@ -5030,36 +5047,43 @@ def html_protokolu(db, pid, strony=None):
                     akap.append(e(l))
             out.append("<p>" + "<br>".join(akap) + "</p>")
         return out
-    wiersze_spisu = []
-    for t, k, lv in poz:
-        gruby = lv == 1 and op["kolejnosc"] != "rodzaje"
-        wiersze_spisu.append(("<tr><td style='font-weight:bold'>" if gruby else "<tr><td>") + e(kropki(t, gruby)) +
-                             f"</td><td width='36' align='right'>{nr(k)}</td></tr>")
-    h.append("<h2>Spis treści</h2><table width='100%' cellpadding='1' cellspacing='0'>" + "".join(wiersze_spisu) + "</table>")
-    h.append(f"<h2>{A('nag')}1. Nagłówek</h2>")
-    h.append('<table cellpadding="2">'
-             f'<tr><td width="170"><b>Zleceniodawca:</b></td><td>{e(p["zlec_nazwa"])}, {e(p["zlec_adres"])}</td></tr>'
-             f'<tr><td><b>Obiekt:</b></td><td>{e(p["obiekt_nazwa"])}, {e(p["lokalizacja"])}</td></tr>'
-             f'<tr><td><b>Data badania:</b></td><td>{e(fmt_data(p["data_bad"]))}</td></tr></table>')
-    if mier:
-        h.append('<h3>Przyrządy pomiarowe</h3><table class="t" width="100%" cellspacing="0"><tr><th>Typ</th><th>Nazwa miernika</th><th>Numer seryjny</th></tr>' +
-                 "".join(f'<tr><td>{e(m["typ"])}</td><td>{e(m["nazwa"])}</td><td>{e(m["numer"])}</td></tr>' for m in mier) + "</table>")
-    h.append(f"<h2>{A('uw')}2. Uwagi oraz wnioski</h2>")
-    h.append("<p><b>Orzeczenie:</b></p>" + (html_do_wydruku(p["orzeczenie"]) if jest_html(p["orzeczenie"]) else "<p>" + html_do_wydruku(p["orzeczenie"]) + "</p>"))
-    if (p["uwagi"] or "").strip():
-        h.append("<p><b>Uwagi do pomiarów:</b></p>" + (html_do_wydruku(p["uwagi"]) if jest_html(p["uwagi"]) else "<p>" + html_do_wydruku(p["uwagi"]) + "</p>"))
-    h.append(f'<p><b>Data następnych badań:</b> nie później niż {e(fmt_data(p["nastepne"]))}</p>')
-    h.append("<p><b>Wykonawcy pomiarów:</b> " + ", ".join(e(x) for x in wyk) + "</p>")
-    if pieczatki:
-        h.append(f"<p>{pieczatki}</p>")
+    if D("spis") and poz:
+        wiersze_spisu = []
+        for t, k, lv in poz:
+            gruby = lv == 1 and op["kolejnosc"] != "rodzaje"
+            wiersze_spisu.append(("<tr><td style='font-weight:bold'>" if gruby else "<tr><td>") + e(kropki(t, gruby)) +
+                                 f"</td><td width='36' align='right'>{nr(k)}</td></tr>")
+        h.append(f"<h2{podzial(False)}>Spis treści</h2>"
+                 "<table width='100%' cellpadding='1' cellspacing='0'>" + "".join(wiersze_spisu) + "</table>")
+    if "nag" in numery:
+        h.append(f"<h2{podzial(op.get('nowa_nag'))}>{A('nag')}{NR('nag')}Nagłówek</h2>")
+        if D("nag"):
+            h.append('<table cellpadding="2">'
+                     f'<tr><td width="170"><b>Zleceniodawca:</b></td><td>{e(p["zlec_nazwa"])}, {e(p["zlec_adres"])}</td></tr>'
+                     f'<tr><td><b>Obiekt:</b></td><td>{e(p["obiekt_nazwa"])}, {e(p["lokalizacja"])}</td></tr>'
+                     f'<tr><td><b>Data badania:</b></td><td>{e(fmt_data(p["data_bad"]))}</td></tr></table>')
+        if mier and D("mier"):
+            h.append(f'<h3{podzial(op.get("nowa_mier"))}>Przyrządy pomiarowe</h3><table class="t" width="100%" cellspacing="0"><tr><th>Typ</th><th>Nazwa miernika</th><th>Numer seryjny</th></tr>' +
+                     "".join(f'<tr><td>{e(m["typ"])}</td><td>{e(m["nazwa"])}</td><td>{e(m["numer"])}</td></tr>' for m in mier) + "</table>")
+    if "uw" in numery:
+        h.append(f"<h2{podzial(op.get('nowa_uw'))}>{A('uw')}{NR('uw')}Uwagi oraz wnioski</h2>")
+        h.append("<p><b>Orzeczenie:</b></p>" + (html_do_wydruku(p["orzeczenie"]) if jest_html(p["orzeczenie"]) else "<p>" + html_do_wydruku(p["orzeczenie"]) + "</p>"))
+        if (p["uwagi"] or "").strip():
+            h.append("<p><b>Uwagi do pomiarów:</b></p>" + (html_do_wydruku(p["uwagi"]) if jest_html(p["uwagi"]) else "<p>" + html_do_wydruku(p["uwagi"]) + "</p>"))
+        h.append(f'<p><b>Data następnych badań:</b> nie później niż {e(fmt_data(p["nastepne"]))}</p>')
+        h.append("<p><b>Wykonawcy pomiarów:</b> " + ", ".join(e(x) for x in wyk) + "</p>")
+        if pieczatki:
+            h.append(f"<p>{pieczatki}</p>")
     # --- wyniki
     if na_pocz:
         h.extend(dokumenty_html())
-    h.append(f'<h2 style="page-break-before:always">{A("wyn")}{n_wyn}. Wyniki pomiarów</h2>')
-    for o, t, nag in plan:
+    if "wyn" in numery:
+        h.append(f'<h2{podzial(op.get("nowa_wyn", True))}>{A("wyn")}{NR("wyn")}Wyniki pomiarów</h2>')
+    for o, t, nag in (plan if "wyn" in numery else []):
         d = TYPY[t["typ"]]
         for poz_, tekst, klucz, nowa in nag:
             styl = ' style="page-break-before:always"' if nowa else (' style="font-size:11.5pt"' if poz_ == "h2" else "")
+            cos_jest[0] = True
             h.append(f"<{poz_}{styl}>{A(klucz)}{e(tekst)}</{poz_}>")
         par = ", ".join(f"{etyk}: {e(t['params'].get(k, dom))}" for k, etyk, op_, dom in d["params"])
         if par:
@@ -5095,9 +5119,9 @@ def html_protokolu(db, pid, strony=None):
                 cells.append(f"<td{al}{cl}>{'&nbsp;&nbsp;&nbsp;&nbsp;' if k == 'nazwa' and w_gr else ''}{e(s)}</td>")
             h.append(f'<tr><td align="center">{lp}</td>' + "".join(cells) + "</tr>")
         h.append("</table>")
-        if d.get("legenda"):
+        if d.get("legenda") and D("leg"):
             h.append(f'<p class="leg">Legenda: {e(d["legenda"])}</p>')
-        if uwagi_wierszy:
+        if uwagi_wierszy and D("uwt"):
             h.append('<p style="font-size:8pt"><b>Uwagi:</b> ' + "; ".join(e(x) for x in uwagi_wierszy) + "</p>")
     # --- dokumenty dodatkowe
     if not na_pocz:
@@ -5106,16 +5130,103 @@ def html_protokolu(db, pid, strony=None):
     return "".join(h)
 
 
+# Części wydruku: (klucz, nazwa, drukować domyślnie, od nowej strony domyślnie albo None, gdy nie dotyczy)
+CZESCI_DRUKU = [
+    ("tytul", "Strona tytułowa", True, None),
+    ("glowka", "Tytuł „Protokół nr …” z datą dokumentu (na 2. stronie)", True, None),
+    ("spis", "Spis treści", True, None),
+    ("nag", "Nagłówek (zleceniodawca, obiekt, data)", True, False),
+    ("mier", "Przyrządy pomiarowe", True, False),
+    ("uw", "Uwagi oraz wnioski (orzeczenie)", True, False),
+    ("pieczatki", "Pieczątki pomiarowców", True, None),
+    ("wyn", "Wyniki pomiarów", True, True),
+    ("leg", "Legenda pod tabelami wyników", True, None),
+    ("uwt", "Uwagi pod tabelami wyników", True, None),
+    ("dok", "Dokumenty dodatkowe (akty prawne, normy, opisy)", True, True),
+    ("num_rozdz", "Numeracja rozdziałów (1., 2., 3. …)", True, None),
+    ("num_stron", "Numery stron („Strona 1 z 10”)", True, None),
+]
+
 DRUK_DOMYSLNY = {"kolejnosc": "pomieszczenia", "strona_pom": False, "strona_typ": False, "pieczatki": True,
                  "dok_miejsce": "koniec", "dok_strona": False}
+for _cz in CZESCI_DRUKU:
+    DRUK_DOMYSLNY.setdefault(_cz[0] if _cz[0] == "pieczatki" else "druk_" + _cz[0], _cz[2])
+    if _cz[3] is not None:
+        DRUK_DOMYSLNY["nowa_" + _cz[0]] = _cz[3]
 
 
-def opcje_druku(p):
-    try:
-        op = dict(DRUK_DOMYSLNY, **json.loads(p["opcje_druku"] or "{}"))
-    except Exception:
-        op = dict(DRUK_DOMYSLNY)
+def czy_drukuj(op, k):
+    return bool(op.get("pieczatki" if k == "pieczatki" else "druk_" + k, True))
+
+
+def druk_programu(db):
+    """Domyślne ustawienia wydruku z Opcji programu (dla wszystkich protokołów)."""
+    op = dict(DRUK_DOMYSLNY)
+    if db is not None:
+        r = db.q1("SELECT wartosc FROM meta WHERE klucz='druk_domyslny'")
+        try:
+            op.update(json.loads(r["wartosc"]) if r and r["wartosc"] else {})
+        except Exception:
+            pass
+    op.pop("dok_domyslne_ok", None)
     return op
+
+
+def opcje_druku(p, db=None):
+    """Ustawienia wydruku protokołu = domyślne z Opcji programu + to, co zmieniono w tym protokole."""
+    op = druk_programu(db)
+    try:
+        op.update(json.loads(p["opcje_druku"] or "{}"))
+    except Exception:
+        pass
+    return op
+
+
+def zmiany_wzgledem_programu(op, db):
+    """Do protokołu zapisuje się tylko to, czym różni się od domyślnych – reszta idzie za Opcjami programu."""
+    dom = druk_programu(db)
+    return {k: v for k, v in op.items() if dom.get(k) != v or k == "dok_domyslne_ok"}
+
+
+class SiatkaCzesciDruku(QTableWidget):
+    """Tabelka: część wydruku | Drukuj | Od nowej strony."""
+    def __init__(self, op):
+        super().__init__(len(CZESCI_DRUKU), 3)
+        self.setHorizontalHeaderLabels(["Część wydruku", "Drukuj", "Od nowej strony"])
+        hh = self.horizontalHeader()
+        hh.setSectionResizeMode(0, QHeaderView.Stretch)
+        for j, sz in ((1, 70), (2, 120)):
+            hh.setSectionResizeMode(j, QHeaderView.Fixed); self.setColumnWidth(j, sz)
+        self.verticalHeader().setVisible(False)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.setSelectionMode(QAbstractItemView.NoSelection)
+        for i, (k, n, d, ns) in enumerate(CZESCI_DRUKU):
+            self.setItem(i, 0, QTableWidgetItem(n))
+            for j, wart in ((1, czy_drukuj(op, k)), (2, op.get("nowa_" + k) if ns is not None else None)):
+                it = QTableWidgetItem()
+                if wart is None:
+                    it.setFlags(Qt.ItemIsEnabled); it.setText("—"); it.setTextAlignment(Qt.AlignCenter)
+                else:
+                    it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
+                    it.setCheckState(Qt.Checked if wart else Qt.Unchecked)
+                self.setItem(i, j, it)
+        self.resizeRowsToContents()
+        self.setFixedHeight(self.verticalHeader().length() + self.horizontalHeader().sizeHint().height() + 6)
+
+    def wynik(self):
+        w = {}
+        for i, (k, n, d, ns) in enumerate(CZESCI_DRUKU):
+            w["pieczatki" if k == "pieczatki" else "druk_" + k] = self.item(i, 1).checkState() == Qt.Checked
+            if ns is not None:
+                w["nowa_" + k] = self.item(i, 2).checkState() == Qt.Checked
+        return w
+
+    def ustaw(self, op):
+        for i, (k, n, d, ns) in enumerate(CZESCI_DRUKU):
+            self.item(i, 1).setCheckState(Qt.Checked if czy_drukuj(op, k) else Qt.Unchecked)
+            if ns is not None:
+                self.item(i, 2).setCheckState(Qt.Checked if op.get("nowa_" + k) else Qt.Unchecked)
 
 
 UKLADY_DRUKU = [
@@ -5129,11 +5240,26 @@ UKLADY_DRUKU = [
 
 
 class DialogOpcjiDruku(QDialog):
-    def __init__(self, rodzic, op):
+    def __init__(self, rodzic, op, db=None, programu=False):
         super().__init__(rodzic)
         from PySide6.QtWidgets import QRadioButton
-        self.setWindowTitle("Opcje wydruku wyników")
-        lay = QVBoxLayout(self)
+        self.db = db
+        self.setWindowTitle("Wydruk – domyślne dla wszystkich protokołów" if programu else "Opcje wydruku tego protokołu")
+        self.resize(720, 820)
+        zew = QVBoxLayout(self)
+        sc = QScrollArea(); sc.setWidgetResizable(True); wn = QWidget(); sc.setWidget(wn); zew.addWidget(sc)
+        lay = QVBoxLayout(wn)
+        sc.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        if programu:
+            lay.addWidget(QLabel("<b>Te ustawienia obowiązują we wszystkich protokołach.</b> W pojedynczym protokole możesz je "
+                                 "zmienić (Edycja protokołu → Opcje wydruku) – zmiana dotyczy wtedy tylko tego protokołu.",
+                                 wordWrap=True))
+        else:
+            lay.addWidget(QLabel("Zmiany dotyczą <b>tylko tego protokołu</b>. Domyślne dla wszystkich ustawiasz w "
+                                 "Narzędzia → Opcje programu → Wydruk.", wordWrap=True))
+        g0 = QGroupBox("Co drukować i od nowej strony"); g0l = QVBoxLayout(g0)
+        self.siatka = SiatkaCzesciDruku(op); g0l.addWidget(self.siatka)
+        lay.addWidget(g0)
         g = QGroupBox("Układ wyników na wydruku – wybierz jeden"); gl = QVBoxLayout(g)
         self.rb = []
         akt = (op["kolejnosc"], op["strona_pom"], op["strona_typ"])
@@ -5142,8 +5268,6 @@ class DialogOpcjiDruku(QDialog):
         if not any(r.isChecked() for r in self.rb):
             self.rb[0].setChecked(True)
         lay.addWidget(g)
-        self.c3 = QCheckBox("Drukuj pieczątki pomiarowców (strona tytułowa i „Uwagi oraz wnioski”)"); self.c3.setChecked(op["pieczatki"])
-        lay.addWidget(self.c3)
         g2 = QGroupBox("Dokumenty dodatkowe (normy) – gdzie drukować"); g2l = QVBoxLayout(g2)
         self.d_pocz = QRadioButton("Na początku – po nagłówku i uwagach, przed wynikami pomiarów")
         self.d_kon = QRadioButton("Na końcu protokołu – po wynikach pomiarów")
@@ -5151,18 +5275,30 @@ class DialogOpcjiDruku(QDialog):
         self.d_str = QCheckBox("Każdy dokument od nowej strony (inaczej jeden pod drugim)"); self.d_str.setChecked(op.get("dok_strona", False))
         for w in (self.d_pocz, self.d_kon, self.d_str):
             g2l.addWidget(w)
-        g2l.addWidget(QLabel("<i>To ustawienie jest zapamiętywane i używane w kolejnych protokołach.</i>"))
         lay.addWidget(g2)
-        self.dom = QCheckBox("Zapamiętaj cały układ jako domyślny dla nowych protokołów"); lay.addWidget(self.dom)
+        self.dom = QCheckBox("Ustaw to wszystko jako domyślne dla wszystkich protokołów")
+        if not programu:
+            lay.addWidget(self.dom)
+            lay.addWidget(btn("Przywróć domyślne z Opcji programu", self.przywroc, QStyle.SP_BrowserReload))
         lay.addWidget(QLabel("Spis treści pokazuje pomieszczenia i pomiary z numerami stron według wybranego układu."))
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel); bb.accepted.connect(self.accept); bb.rejected.connect(self.reject)
-        lay.addWidget(bb)
+        zew.addWidget(bb)
+
+    def przywroc(self):
+        op = druk_programu(self.db)
+        self.siatka.ustaw(op)
+        for r, (opis, k, sp, st) in zip(self.rb, UKLADY_DRUKU):
+            r.setChecked((k, sp, st) == (op["kolejnosc"], op["strona_pom"], op["strona_typ"]))
+        (self.d_pocz if op.get("dok_miejsce") == "poczatek" else self.d_kon).setChecked(True)
+        self.d_str.setChecked(op.get("dok_strona", False))
 
     def wynik(self):
         i = next(i for i, r in enumerate(self.rb) if r.isChecked())
         _, k, sp, st = UKLADY_DRUKU[i]
-        return {"kolejnosc": k, "strona_pom": sp, "strona_typ": st, "pieczatki": self.c3.isChecked(),
-                "dok_miejsce": "poczatek" if self.d_pocz.isChecked() else "koniec", "dok_strona": self.d_str.isChecked()}
+        w = {"kolejnosc": k, "strona_pom": sp, "strona_typ": st,
+             "dok_miejsce": "poczatek" if self.d_pocz.isChecked() else "koniec", "dok_strona": self.d_str.isChecked()}
+        w.update(self.siatka.wynik())
+        return w
 
 
 # Układ strony A4: marginesy 15 mm, na dole 8 mm na numer strony. Dokument układany w jednostkach 96 dpi.
@@ -5212,6 +5348,7 @@ def dokument(db, pids):
     strony = _strony_kotwic(doc)
     doc = _nowy_doc(db)
     doc.setHtml(sklej(strony))
+    doc._num_stron = czy_drukuj(opcje_druku(db.q1("SELECT opcje_druku FROM protokoly WHERE id=?", (pids[0],)), db), "num_stron") if pids else True
     return doc
 
 
@@ -5227,6 +5364,8 @@ def rysuj(doc, printer):
         p.save(); p.scale(skala, skala); p.translate(0, -i * ps.height())
         doc.drawContents(p, QRectF(0, i * ps.height(), ps.width(), ps.height()))
         p.restore()
+        if not getattr(doc, "_num_stron", True):
+            continue
         p.save(); p.scale(skala, skala); p.setFont(f); p.setPen(QColor("#444"))
         p.drawText(QRectF(0, ps.height() + stopka * 0.35, ps.width(), stopka * 0.6), Qt.AlignRight | Qt.AlignVCenter, f"Strona {i + 1} z {n}")
         p.restore()
@@ -5257,8 +5396,9 @@ def podglad_wydruku(rodzic, db, pids):
 
 def zapisz_pdf(rodzic, db, pids, sciezka=None):
     if not sciezka:
-        p = db.q1("SELECT numer, obiekt_nazwa FROM protokoly WHERE id=?", (pids[0],))
-        nazwa = re.sub(r'[\\/:*?"<>|]', "_", f'Protokol {p["numer"]} {p["obiekt_nazwa"] or ""}'.strip()) + ".pdf"
+        p = db.q1("SELECT numer, obiekt_nazwa, lokalizacja FROM protokoly WHERE id=?", (pids[0],))
+        miejsce = re.sub(r"\s+", " ", (p["lokalizacja"] or p["obiekt_nazwa"] or "").strip())  # lokalizacja (adres); bez niej nazwa obiektu
+        nazwa = re.sub(r'[\\/:*?"<>|]', "_", f'Protokol {p["numer"]} {miejsce}'.strip()).rstrip(" .") + ".pdf"
         sciezka, _ = QFileDialog.getSaveFileName(rodzic, "Zapisz PDF", os.path.join(os.path.expanduser("~"), "Documents", nazwa), "PDF (*.pdf)")
         if not sciezka:
             return
@@ -5706,9 +5846,6 @@ class ListaProtokolow(QWidget):
                            VALUES(?,?,?,?,?,?,?,?,'Normalny')""",
                         (f"{nr}/{dzis.year()}", nr, dzis.year(), q2s(dzis), q2s(dzis), "z badań okresowych",
                          _nast_str, _utw))
-        dd = self.db.q1("SELECT wartosc FROM meta WHERE klucz='druk_domyslny'")
-        if dd:
-            self.db.c.execute("UPDATE protokoly SET opcje_druku=? WHERE id=?", (dd["wartosc"], pid))
         mier = []
         for i, w in enumerate(self.db.q("SELECT id FROM wykonawcy WHERE domyslny=1 ORDER BY nazwisko")):
             self.db.c.execute("INSERT INTO prot_wykonawcy VALUES(?,?,?)", (pid, w["id"], i))
@@ -5850,10 +5987,25 @@ class DialogOpcjiProgramu(QDialog):
         fp.addRow("Domyślny termin następnego badania:", self.sp_lata)
         lay.addWidget(gb_prot)
 
+        gb_dr = QGroupBox("Wydruk protokołów")
+        fd = QVBoxLayout(gb_dr)
+        fd.addWidget(QLabel("Co drukować, od nowej strony, numeracja, układ wyników – domyślnie dla wszystkich protokołów."))
+        fd.addWidget(btn("Ustawienia wydruku…", self.ustaw_druk, QStyle.SP_FileDialogDetailedView))
+        lay.addWidget(gb_dr)
+
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.accepted.connect(self.accept)
         bb.rejected.connect(self.reject)
         lay.addWidget(bb)
+
+    def ustaw_druk(self):
+        db = getattr(self.parent(), "db", None)
+        if db is None:
+            return
+        d = DialogOpcjiDruku(self, druk_programu(db), db, programu=True)
+        if d.exec():
+            dd = druk_programu(db); dd.update(d.wynik())
+            db.x("INSERT OR REPLACE INTO meta VALUES('druk_domyslny', ?)", (json.dumps(dd),))
 
     def wynik(self):
         return {
