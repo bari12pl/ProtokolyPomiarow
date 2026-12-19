@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.68"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.69"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -4919,21 +4919,7 @@ class EdycjaProtokolu(QWidget):
         return True
 
     def opcje_wydruku(self):
-        p = self.db.q1("SELECT * FROM protokoly WHERE id=?", (self.pid,))
-        d = DialogOpcjiDruku(self, opcje_druku(p, self.db), self.db)
-        if d.exec():
-            wyn = d.wynik()
-            dd = druk_programu(self.db)
-            if d.dom.isChecked():
-                dd.update(wyn)
-            else:
-                # miejsce druku norm zawsze zapamiętywane dla następnych protokołów
-                dd.update({k: wyn[k] for k in ("dok_miejsce", "dok_strona")})
-            self.db.x("INSERT OR REPLACE INTO meta VALUES('druk_domyslny', ?)", (json.dumps(dd),))
-            nowe = zmiany_wzgledem_programu(wyn, self.db)
-            if opcje_druku(p).get("dok_domyslne_ok"):
-                nowe["dok_domyslne_ok"] = True  # zachowaj znacznik „dokumenty domyślne już dodane”
-            self.db.x("UPDATE protokoly SET opcje_druku=? WHERE id=?", (json.dumps(nowe), self.pid))
+        okno_opcji_druku(self, self.db, self.pid)
 
     def podglad(self):
         if self.zmiany:
@@ -4978,6 +4964,40 @@ def _urzadzenie_96dpi():
         _URZ = QImage(1, 1, QImage.Format_RGB32)
         _URZ.setDotsPerMeterX(round(DPI / 0.0254)); _URZ.setDotsPerMeterY(round(DPI / 0.0254))
     return _URZ
+
+
+UKLADY_SIECI = {"TNS": "TN-S", "TNC": "TN-C", "TNCS": "TN-C-S", "TT": "TT", "IT": "IT"}
+OPISY_WARUNKOW = {  # jak w „Warunkach pomiarów” PROTON+
+    "ukl": "Układ sieci: {}", "U0": "Napięcie względem ziemi Uo={}[V]", "UL": "Napięcie dotykowe dopuszczalne UL={}[V]",
+    "Wk": "Współczynnik korekcyjny dla pętli zwarcia wk={}", "Up": "Napięcie probiercze: {}[V]",
+    "pog": "Pogoda podczas pomiarów: {}", "kr": "Współczynnik: kr={}",
+    "T": "Temperatura: {}[°C]", "Un": "Napięcie znamionowe Un={}[V]", "Unp": "Napięcie próby: {}[kV]",
+    "tp": "Czas próby: {}[min]", "met": "Metoda pomiaru: {}", "kat": "Kategoria: {}",
+}
+KOLEJNOSC_WARUNKOW = ["ukl", "U0", "Wk", "Up", "pog", "kr"]  # jak w PROTON+
+
+
+POMIN_W_WARUNKACH = {"T", "UL"}  # jak w PROTON+: bez temperatury i napięcia dotykowego
+
+
+def warunki_pomiarow(tabele):
+    """Parametry wszystkich tabel zebrane raz (bez powtórzeń) – rozdział „Warunki pomiarów”."""
+    wart, kol = {}, []
+    for _, t in tabele:
+        for k, etyk, op_, dom in TYPY[t["typ"]]["params"]:
+            if k in POMIN_W_WARUNKACH:
+                continue
+            v = str(t["params"].get(k, dom) or "").strip()
+            if not v:
+                continue
+            if k == "ukl":
+                v = UKLADY_SIECI.get(v, v)
+            if k not in wart:
+                wart[k] = []; kol.append((k, etyk))
+            if v not in wart[k]:
+                wart[k].append(v)
+    kol.sort(key=lambda x: KOLEJNOSC_WARUNKOW.index(x[0]) if x[0] in KOLEJNOSC_WARUNKOW else len(KOLEJNOSC_WARUNKOW))
+    return [OPISY_WARUNKOW.get(k, etyk + ": {}").format(", ".join(wart[k])) for k, etyk in kol]
 
 
 def tytul_druku(typ, *_):
@@ -5088,13 +5108,14 @@ def html_protokolu(db, pid, strony=None):
     na_pocz = op.get("dok_miejsce") == "poczatek"
     if not D("dok"):
         dok = []
-    kolej = [k for k in ("nag", "uw") if D(k) or (k == "nag" and D("mier"))]
+    war = warunki_pomiarow(tabele) if D("war") else []
+    kolej = [k for k in ("nag", "war", "uw") if (D(k) and (k != "war" or war)) or (k == "nag" and D("mier"))]
     kolej += [f"d_{i}" for i in range(len(dok))] if na_pocz else []
     kolej += ["wyn"] if D("wyn") and plan else []
     kolej += [] if na_pocz else [f"d_{i}" for i in range(len(dok))]
     numery = {k: i + 1 for i, k in enumerate(kolej)}
     NR = (lambda k: f"{numery[k]}. ") if D("num_rozdz") else (lambda k: "")
-    nazwy = {"nag": "Nagłówek", "uw": "Uwagi oraz wnioski", "wyn": "Wyniki pomiarów"}
+    nazwy = {"nag": "Nagłówek", "war": "Warunki pomiarów", "uw": "Uwagi oraz wnioski", "wyn": "Wyniki pomiarów"}
     nazwy.update({f"d_{i}": d["tytul"] for i, d in enumerate(dok)})
     wc = "\u00a0" * 5
     poz = []
@@ -5144,6 +5165,9 @@ def html_protokolu(db, pid, strony=None):
         if mier and D("mier"):
             h.append(f'<h3{podzial(op.get("nowa_mier"))}>Przyrządy pomiarowe</h3><table class="t" width="100%" cellspacing="0"><tr><th>Typ</th><th>Nazwa miernika</th><th>Numer seryjny</th></tr>' +
                      "".join(f'<tr><td>{e(m["typ"])}</td><td>{e(m["nazwa"])}</td><td>{e(m["numer"])}</td></tr>' for m in mier) + "</table>")
+    if "war" in numery:
+        h.append(f"<h2{podzial(op.get('nowa_war'))}>{A('war')}{NR('war')}Warunki pomiarów</h2>")
+        h.append('<p style="margin-left:20px">' + "<br>".join(e(x) for x in war) + "</p>")
     if "uw" in numery:
         h.append(f"<h2{podzial(op.get('nowa_uw'))}>{A('uw')}{NR('uw')}Uwagi oraz wnioski</h2>")
         h.append("<p><b>Orzeczenie:</b></p>" + (html_do_wydruku(p["orzeczenie"]) if jest_html(p["orzeczenie"]) else "<p>" + html_do_wydruku(p["orzeczenie"]) + "</p>"))
@@ -5164,7 +5188,7 @@ def html_protokolu(db, pid, strony=None):
             styl = ' style="page-break-before:always"' if nowa else (' style="font-size:11.5pt"' if poz_ == "h2" else "")
             cos_jest[0] = True
             h.append(f"<{poz_}{styl}>{A(klucz)}{e(tekst)}</{poz_}>")
-        par = ", ".join(f"{etyk}: {e(t['params'].get(k, dom))}" for k, etyk, op_, dom in d["params"])
+        par = ", ".join(f"{etyk}: {e(t['params'].get(k, dom))}" for k, etyk, op_, dom in d["params"]) if D("par") else ""
         if par:
             h.append(f'<p style="font-size:8pt">{par}</p>')
         kol = [k for k in d["kol"] if k[0] != "uw"]
@@ -5217,9 +5241,11 @@ CZESCI_DRUKU = [
     ("spis", "Spis treści", True, None),
     ("nag", "Nagłówek (zleceniodawca, obiekt, data)", True, False),
     ("mier", "Przyrządy pomiarowe", True, False),
+    ("war", "Warunki pomiarów (układ sieci, napięcia… – raz, osobny rozdział)", True, False),
     ("uw", "Uwagi oraz wnioski (orzeczenie)", True, False),
     ("pieczatki", "Pieczątki pomiarowców", True, None),
     ("wyn", "Wyniki pomiarów", True, True),
+    ("par", "Parametry pod każdą tabelą („Układ sieci: TNS, U0 [V]: 230…”)", False, None),
     ("leg", "Legenda pod tabelami wyników", True, None),
     ("uwt", "Uwagi pod tabelami wyników", True, None),
     ("dok", "Dokumenty dodatkowe (akty prawne, normy, opisy)", True, True),
@@ -5458,19 +5484,50 @@ def drukarka():
     return pr
 
 
+def okno_opcji_druku(rodzic, db, pid):
+    """Opcje wydruku jednego protokołu (z edycji protokołu albo prosto z podglądu). Zwraca True, gdy zmieniono."""
+    p = db.q1("SELECT * FROM protokoly WHERE id=?", (pid,))
+    d = DialogOpcjiDruku(rodzic, opcje_druku(p, db), db)
+    if not d.exec():
+        return False
+    wyn = d.wynik()
+    dd = druk_programu(db)
+    if d.dom.isChecked():
+        dd.update(wyn)
+    else:
+        # miejsce druku norm zawsze zapamiętywane dla następnych protokołów
+        dd.update({k: wyn[k] for k in ("dok_miejsce", "dok_strona")})
+    db.x("INSERT OR REPLACE INTO meta VALUES('druk_domyslny', ?)", (json.dumps(dd),))
+    nowe = zmiany_wzgledem_programu(wyn, db)
+    if opcje_druku(p).get("dok_domyslne_ok"):
+        nowe["dok_domyslne_ok"] = True  # zachowaj znacznik „dokumenty domyślne już dodane”
+    db.x("UPDATE protokoly SET opcje_druku=? WHERE id=?", (json.dumps(nowe), pid))
+    return True
+
+
 def podglad_wydruku(rodzic, db, pids):
-    doc = dokument(db, pids)
+    doc = [dokument(db, pids)]
     pr = drukarka()
     dlg = QPrintPreviewDialog(pr, rodzic)
     dlg.setWindowTitle("Podgląd wydruku")
     dlg.resize(1100, 900)
-    dlg.paintRequested.connect(lambda p: rysuj(doc, p))
-    # przycisk zapisu PDF
+    dlg.paintRequested.connect(lambda p: rysuj(doc[0], p))
     tb = dlg.findChild(QToolBar)
     if tb:
+        def opcje():
+            # zmień, co się drukuje – podgląd od razu się odświeża
+            if okno_opcji_druku(dlg, db, pids[0]):
+                doc[0] = dokument(db, pids)
+                from PySide6.QtPrintSupport import QPrintPreviewWidget
+                w = dlg.findChild(QPrintPreviewWidget)
+                if w:
+                    w.updatePreview()
+        a0 = QAction("Opcje wydruku…", dlg)
+        a0.setToolTip("Co drukować, od nowej strony, numeracja – zmiana dotyczy tego protokołu; podgląd odświeży się sam")
+        a0.triggered.connect(opcje)
         a = QAction("Zapisz PDF", dlg)
         a.triggered.connect(lambda: zapisz_pdf(dlg, db, pids))
-        tb.addSeparator(); tb.addAction(a)
+        tb.addSeparator(); tb.addAction(a0); tb.addAction(a)
     dlg.exec()
 
 
