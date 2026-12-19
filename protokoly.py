@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.66"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.67"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -1399,6 +1399,25 @@ class DymkiNaglowkow(QObject):
             from PySide6.QtWidgets import QAbstractSpinBox
             if isinstance(obj, (QComboBox, QAbstractSpinBox)) and not obj.hasFocus():
                 ev.ignore(); return True
+        if ev.type() in (QEvent.Show, QEvent.Hide) and isinstance(obj, QDialog) and _pamietaj_okno(obj):
+            klucz = "okno_" + type(obj).__name__ + "|" + obj.windowTitle()
+            if ev.type() == QEvent.Show and not obj.property("_geo_ok"):
+                obj.setProperty("_geo_ok", True)
+                g = wczytaj_ustawienia().get("okna", {}).get(klucz)
+                if g:
+                    from PySide6.QtCore import QByteArray
+                    obj.restoreGeometry(QByteArray.fromBase64(g.encode()))
+                    _na_ekranie(obj)
+            elif ev.type() == QEvent.Hide and obj.property("_geo_ok"):
+                u = wczytaj_ustawienia()
+                u.setdefault("okna", {})[klucz] = bytes(obj.saveGeometry().toBase64()).decode()
+                zapisz_ustawienia(u)
+        if ev.type() == QEvent.Show:
+            if isinstance(obj, QDialogButtonBox):
+                _spolszcz_przyciski(obj)
+            elif isinstance(obj, QTableWidget) and not obj.property("_szer_ok"):
+                obj.setProperty("_szer_ok", True)
+                _kolumny_wg_naglowkow(obj)
         if ev.type() == QEvent.ToolTip:
             hv = obj.parent()
             if isinstance(hv, QHeaderView) and hv.model() is not None:
@@ -1412,6 +1431,48 @@ class DymkiNaglowkow(QObject):
                         QToolTip.showText(ev.globalPos(), str(tip).replace("\n", " "), obj)
                         return True
         return False
+
+PRZYCISKI_PL = {"Close": "Zamknij", "Cancel": "Anuluj", "Yes": "Tak", "No": "Nie", "Save": "Zapisz",
+                "Apply": "Zastosuj", "Discard": "Odrzuć", "Open": "Otwórz", "Reset": "Przywróć", "Help": "Pomoc",
+                "&Yes": "&Tak", "&No": "&Nie", "&Cancel": "&Anuluj", "&Close": "&Zamknij", "&Save": "&Zapisz"}
+
+
+def _pamietaj_okno(d):
+    """Okna programu zapamiętują rozmiar i położenie; krótkie okienka (komunikaty, wybór pliku) – nie."""
+    from PySide6.QtWidgets import QInputDialog, QFileDialog, QColorDialog, QFontDialog, QProgressDialog
+    return not isinstance(d, (QMessageBox, QInputDialog, QFileDialog, QColorDialog, QFontDialog, QProgressDialog))
+
+
+def _na_ekranie(okno):
+    """Gdy zapamiętane miejsce jest poza ekranem (np. odłączony drugi monitor) – przenieś na główny ekran."""
+    ekr = QGuiApplication.screenAt(okno.geometry().center())
+    if ekr is None:
+        g = QGuiApplication.primaryScreen().availableGeometry()
+        okno.resize(min(okno.width(), g.width()), min(okno.height(), g.height()))
+        okno.move(g.center() - okno.rect().center())
+
+
+def _spolszcz_przyciski(bb):
+    """Standardowe przyciski Qt (Close, Cancel, Yes…) po polsku – także gdy brak plików tłumaczeń Qt."""
+    for b in bb.buttons():
+        t = b.text()
+        if t in PRZYCISKI_PL:
+            b.setText(PRZYCISKI_PL[t])
+
+
+def _kolumny_wg_naglowkow(t):
+    """Kolumna nie węższa niż jej nagłówek (żeby nie ucinało „Następne badanie” itp.)."""
+    hv = t.horizontalHeader()
+    fm = hv.fontMetrics()
+    for i in range(t.columnCount()):
+        if hv.isSectionHidden(i) or hv.sectionResizeMode(i) in (QHeaderView.Stretch, QHeaderView.ResizeToContents):
+            continue
+        it = t.horizontalHeaderItem(i)
+        txt = it.text() if it else ""
+        w = max((fm.horizontalAdvance(x) for x in txt.split("\n")), default=0) + 16
+        if txt and hv.sectionSize(i) < w:
+            hv.resizeSection(i, w)
+
 
 # ============================================================ POMOCNICZE WIDŻETY
 def q2s(qd):
@@ -2853,7 +2914,7 @@ class PanelTabeli(QWidget):
         while self.par_box.count():
             it = self.par_box.takeAt(0)
             if it.widget():
-                it.widget().deleteLater()
+                it.widget().hide(); it.widget().deleteLater()  # ukryj od razu – inaczej stare pola mogły na chwilę nachodzić na nowe
         self.par_ed = {}
         w.setdefault("params", {})
         for k, etyk, opcje, dom in d["params"]:
@@ -3862,18 +3923,19 @@ class PanelDokumenty(QWidget):
         lay.addLayout(h)
         sp = QSplitter(Qt.Horizontal)
         self.lista = QListWidget(); self.lista.currentRowChanged.connect(self.pokaz)
+        self.lista.setMinimumWidth(200)  # żeby tytuły dokumentów nie były ucięte
         sp.addWidget(self.lista)
         p = QWidget(); pl = QVBoxLayout(p); pl.setContentsMargins(0, 0, 0, 0)
         self.tyt = QLineEdit(); self.tres = QPlainTextEdit()
         self.rodz = QComboBox(); self.rodz.addItems([r for r, _ in RODZ_DOK])
         pl.addWidget(QLabel("Tytuł")); pl.addWidget(self.tyt)
         self.rodz.setVisible(False)  # ustawiane w Kartoteki → Szablony, w protokole tylko informacja
-        self.l_rodz = QLabel(); self.l_rodz.setStyleSheet("color:#555")
+        self.l_rodz = QLabel(); self.l_rodz.setStyleSheet("color:#555"); self.l_rodz.setWordWrap(True)
         pl.addWidget(self.l_rodz)
         pl.addWidget(QLabel("<i>Pozycja, która jest już w dokumencie wyżej, nie drukuje się drugi raz. "
-                            "Przy jakim pomiarze drukuje się dokument, ustawiasz w Kartoteki → Szablony.</i>"))
+                            "Przy jakim pomiarze drukuje się dokument, ustawiasz w Kartoteki → Szablony.</i>", wordWrap=True))
         pl.addWidget(QLabel("Treść (gdzie się drukuje – ustawisz w „Opcje wydruku…”)")); pl.addWidget(self.tres)
-        sp.addWidget(p); sp.setSizes([280, 720])
+        sp.addWidget(p); sp.setSizes([280, 720]); sp.setStretchFactor(1, 1)
         lay.addWidget(sp)
         self.dok = []
         self.tyt.textEdited.connect(self.zmiana); self.tres.textChanged.connect(self.zmiana)
@@ -4389,7 +4451,7 @@ class EdycjaProtokolu(QWidget):
         cele = []
 
         def dodaj(rodzic, w):
-            it = QTreeWidgetItem([self.etykieta(w)])
+            it = QTreeWidgetItem([self.etykieta(w)]); it.setToolTip(0, self.etykieta(w))
             it.setData(0, Qt.UserRole, ("W", id(w)))
             if w["typ"] == "OBIEKT":
                 f = it.font(0); f.setBold(True); it.setFont(0, f)
@@ -5961,7 +6023,7 @@ class DialogOpcjiProgramu(QDialog):
     def __init__(self, rodzic, ust):
         super().__init__(rodzic)
         self.setWindowTitle("Opcje programu")
-        self.setMinimumWidth(470)
+        self.setMinimumWidth(560)
         lay = QVBoxLayout(self)
 
         gb_auto = QGroupBox("Autozapis i kopie zapasowe")
@@ -5985,7 +6047,7 @@ class DialogOpcjiProgramu(QDialog):
         gb_prot = QGroupBox("Nowe protokoły i dane użytkownika")
         fp = QFormLayout(gb_prot)
         self.ed_uzyt = QLineEdit(ust.get("uzytkownik", ""))
-        self.ed_uzyt.setPlaceholderText("Imię i nazwisko (kolumna „Utworzony przez”)")
+        self.ed_uzyt.setPlaceholderText("Imię i nazwisko")
         self.sp_lata = QSpinBox()
         self.sp_lata.setRange(0, 20)
         self.sp_lata.setSpecialValueText("Brak (puste)")
@@ -5997,7 +6059,7 @@ class DialogOpcjiProgramu(QDialog):
 
         gb_dr = QGroupBox("Wydruk protokołów")
         fd = QVBoxLayout(gb_dr)
-        fd.addWidget(QLabel("Co drukować, od nowej strony, numeracja, układ wyników – domyślnie dla wszystkich protokołów."))
+        fd.addWidget(QLabel("Co drukować, od nowej strony, numeracja, układ wyników – domyślnie dla wszystkich protokołów.", wordWrap=True))
         fd.addWidget(btn("Ustawienia wydruku…", self.ustaw_druk, QStyle.SP_FileDialogDetailedView))
         lay.addWidget(gb_dr)
 
@@ -6054,7 +6116,7 @@ class Glowne(QMainWindow):
         n.addAction("Wskaż inny plik bazy…", self.zmien_baze)
         n.addAction("Moje imię i nazwisko (Utworzony przez)…", self.uzytkownik)
         n.addSeparator()
-        n.addAction("Aktualność norm (katalog PKN)…", lambda: OknoAktualnosciNorm(self, self.db).exec())
+        n.addAction("Aktualność norm (katalog PKN)…", self.okno_norm)
         p = mb.addMenu("Pomoc")
         p.addAction("Aktualizuj", lambda: self.aktualizacje(False))
         p.addAction("O programie", lambda: QMessageBox.about(self, APP, f"{APP} {WERSJA}\nProtokoły z pomiarów elektrycznych.\n\nBaza: {self.db.sciezka}"))
@@ -6131,7 +6193,16 @@ class Glowne(QMainWindow):
         n = sum(1 for x in wczytaj_ustawienia().get("normy_wyniki", []) if x[2] in ("nowsza", "wycofana"))
         self.statusBar().showMessage(f"Normy do sprawdzenia w szablonach: {n} – Narzędzia → Aktualność norm (katalog PKN)")
         if pytaj(self, f"Sprawdzono normy w katalogu PKN: {n} ma nowsze wydanie albo jest wycofana.\n\nPokazać listę?"):
-            OknoAktualnosciNorm(self, self.db).exec()
+            self.okno_norm()
+
+    def okno_norm(self):
+        """Okno norm nie blokuje programu – sprawdzanie idzie w tle, a Ty możesz w tym czasie pisać protokoły."""
+        o = getattr(self, "_okno_norm", None)
+        if o is not None and o.isVisible():
+            o.raise_(); o.activateWindow(); return
+        self._okno_norm = OknoAktualnosciNorm(self, self.db)
+        self._okno_norm.setModal(False)
+        self._okno_norm.show()
 
     def _sprawdz_w_tle(self):
         try:
@@ -6600,7 +6671,7 @@ class OknoAktualnosciNorm(QDialog):
         lay.addWidget(QLabel("Program sprawdza w katalogu PKN normy z Twoich szablonów. <b>Niczego sam nie zmienia</b> – "
                              "poprawki wpisujesz w Szablony → Edytuj.<br><i>PKN po kilku zapytaniach na chwilę odcina połączenie – "
                              "program wtedy sam czeka i sprawdza dalej. Możesz w tym czasie pracować, okno można zamknąć "
-                             "(sprawdzone wyniki zostają, resztę dokończysz przyciskiem „Sprawdź pozostałe”).</i>"))
+                             "(sprawdzone wyniki zostają, resztę dokończysz przyciskiem „Sprawdź pozostałe”).</i>", wordWrap=True))
         self.t = QTableWidget(0, 3); self.t.setHorizontalHeaderLabels(["Norma", "Wydanie w szablonie", "Wynik"])
         self.t.horizontalHeader().setSectionResizeMode(2, QHeaderView.Stretch); self.t.setColumnWidth(0, 220); self.t.setColumnWidth(1, 150)
         self.t.setEditTriggers(QAbstractItemView.NoEditTriggers)
@@ -6614,7 +6685,8 @@ class OknoAktualnosciNorm(QDialog):
         self.b_spr = btn("Sprawdź wszystko od nowa", self.sprawdz, QStyle.SP_BrowserReload); h.addWidget(self.b_spr)
         h.addWidget(btn("Otwórz w przeglądarce", self.otworz, QStyle.SP_DirLinkIcon))
         h.addWidget(btn("Popraw w szablonie", self.popraw, QStyle.SP_DialogApplyButton))
-        self.l_wiedza = QLabel(opis_wiedzy_pkn()); self.l_wiedza.setStyleSheet("color:#555"); h.addWidget(self.l_wiedza)
+        self.l_wiedza = QLabel(opis_wiedzy_pkn()); self.l_wiedza.setStyleSheet("color:#555"); self.l_wiedza.setWordWrap(True)
+        lay.addWidget(self.l_wiedza)
         self.tylko = QCheckBox("Pokaż tylko do sprawdzenia"); self.tylko.setChecked(True); self.tylko.toggled.connect(self.pokaz); h.addWidget(self.tylko)
         h.addStretch(); bb = QDialogButtonBox(QDialogButtonBox.Close); bb.rejected.connect(self.reject); h.addWidget(bb)
         lay.addLayout(h)
@@ -6815,6 +6887,13 @@ def main():
     ik = os.path.join(getattr(sys, "_MEIPASS", os.path.dirname(os.path.abspath(__file__))), "ikona.ico")
     if os.path.exists(ik):
         app.setWindowIcon(QIcon(ik))
+    try:  # polskie teksty okien Qt (Otwórz/Zapisz plik, podgląd wydruku…), jeśli pliki tłumaczeń są dołączone
+        from PySide6.QtCore import QTranslator, QLibraryInfo
+        app._tl = QTranslator()
+        if app._tl.load("qtbase_pl", QLibraryInfo.path(QLibraryInfo.TranslationsPath)):
+            app.installTranslator(app._tl)
+    except Exception:
+        pass
     app._dymki = DymkiNaglowkow()
     app.installEventFilter(app._dymki)
     w = Glowne(); w.show()
