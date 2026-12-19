@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.57"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.58"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -4294,7 +4294,10 @@ class EdycjaProtokolu(QWidget):
         self.b_sortuj.setText("Sortuj ▾")
         self.b_sortuj.setPopupMode(QToolButton.InstantPopup)
         ms = QMenu(self)
-        ms.addAction("Pomieszczenia wg nazwy (1, 2, … 10)", self.sortuj_pomieszczenia)
+        ms.addAction("Pomieszczenia alfabetycznie A–Z (1, 2, … 10)", self.sortuj_pomieszczenia)
+        ms.addAction("Pomieszczenia alfabetycznie Z–A", lambda: self.sortuj_pomieszczenia(True))
+        ms.addSeparator()
+        ms.addAction("Pomiary w każdym pomieszczeniu alfabetycznie A–Z", self.sortuj_pomiary_az)
         ms.addAction("Pomiary w każdym pomieszczeniu wg rodzaju (SWZ, RI…)", self.sortuj_pomiary)
         self.b_sortuj.setMenu(ms)
         self.a_sortuj = tb_drzewo.addWidget(self.b_sortuj)
@@ -4598,10 +4601,19 @@ class EdycjaProtokolu(QWidget):
             obiekty[nazwy.index(v) - 1]["dzieci"].extend(ws)
         self.zmieniono(); self.buduj_drzewo(ws)
 
-    def sortuj_pomieszczenia(self):
-        ob = sorted([o for o in self.korzen if o["typ"] == "OBIEKT"], key=lambda o: _klucz_naturalny(o["nazwa"]))
+    def sortuj_pomieszczenia(self, odwrotnie=False):
+        """Alfabetycznie po polsku (A, Ą, B, C, Ć…), bez względu na wielkość liter, liczby rosnąco (2 przed 10)."""
+        ob = sorted([o for o in self.korzen if o["typ"] == "OBIEKT"], key=lambda o: klucz_alfabetu(o["nazwa"]), reverse=odwrotnie)
         it = iter(ob)
         self.korzen[:] = [next(it) if x["typ"] == "OBIEKT" else x for x in self.korzen]
+        self.zmieniono(); self.buduj_drzewo()
+
+    def sortuj_pomiary_az(self):
+        def nazwa(t):
+            return (TYPY.get(t["typ"], {}).get("skrot") or t["typ"]) + " " + (t.get("nazwa") or "")
+        for o in self.korzen:
+            if o["typ"] == "OBIEKT":
+                o["dzieci"].sort(key=lambda t: klucz_alfabetu(nazwa(t)))
         self.zmieniono(); self.buduj_drzewo()
 
     def sortuj_pomiary(self):
@@ -5269,15 +5281,42 @@ def grupa_pomieszczenia(nazwa):
     return g or n
 
 
+def klucz_grupy(g):
+    """Wielkość liter i odstępy nie mają znaczenia: „mieszkanie” = „Mieszkanie”, „Adm” = „ADM”."""
+    return re.sub(r"\s+", " ", (g or "").strip()).casefold()
+
+
 def grupy_pomieszczen(db, pids):
-    """{grupa: liczba pomieszczeń z pomiarami} w kolejności pojawiania się."""
-    wynik = {}
+    """{grupa: liczba pomieszczeń z pomiarami}. Nazwy różniące się tylko wielkością liter to jedna grupa –
+    wyświetlana tak, jak napisano ją pierwszy raz (albo jak zapisano jej cenę)."""
+    ceny = {klucz_grupy(r["grupa"]): r["grupa"] for r in db.q("SELECT grupa FROM ceny_grup")}
+    wynik, pisownia = {}, {}
     for pid in pids:
         for o in wczytaj_drzewo(db, pid):
             if o["typ"] == "OBIEKT" and any(t["typ"] not in TYPY_OSOBNO and any(r["rodzaj"] == "P" for r in t["wiersze"]) for t in o["dzieci"]):
                 g = grupa_pomieszczenia(o["nazwa"])
+                k = klucz_grupy(g)
+                g = pisownia.setdefault(k, ceny.get(k, g))
                 wynik[g] = wynik.get(g, 0) + 1
     return wynik
+
+
+def cena_grupy(db, g):
+    k = klucz_grupy(g)
+    for r in db.q("SELECT grupa, cena FROM ceny_grup"):
+        if klucz_grupy(r["grupa"]) == k:
+            return r["cena"]
+    return None
+
+
+def zapisz_cene_grupy(db, g, cena, zatwierdz=True):
+    k = klucz_grupy(g)
+    for r in db.q("SELECT grupa FROM ceny_grup"):
+        if klucz_grupy(r["grupa"]) == k and r["grupa"] != g:
+            db.c.execute("DELETE FROM ceny_grup WHERE grupa=?", (r["grupa"],))
+    db.c.execute("INSERT OR REPLACE INTO ceny_grup(grupa, cena) VALUES(?,?)", (g, cena))
+    if zatwierdz:
+        db.c.commit()
 
 
 def tryby_liczenia(dodatkowe=()):
@@ -5297,7 +5336,7 @@ def policz(db, pids, tryb):
         ma_pomiar = lambda t: any(r["rodzaj"] == "P" for r in t["wiersze"])
         if tryb.startswith(PREFIKS_GRUPY):
             g = tryb[len(PREFIKS_GRUPY):]
-            wynik += sum(1 for o in obiekty if grupa_pomieszczenia(o["nazwa"]) == g
+            wynik += sum(1 for o in obiekty if klucz_grupy(grupa_pomieszczenia(o["nazwa"])) == klucz_grupy(g)
                          and any(t["typ"] not in TYPY_OSOBNO and ma_pomiar(t) for t in o["dzieci"]))
         elif tryb == "Protokoły (każdy raz)":
             wynik += 1
@@ -5387,8 +5426,8 @@ class OknoZestawienia(QWidget):
     def _wiersze_grup(self, baza, cena_dom):
         """Osobny wiersz i osobna (zapamiętana) cena dla każdej nazwy obiektu: Mieszkanie, ADM, Lokal…"""
         for g in sorted(self.grupy, key=klucz_alfabetu):
-            c = self.db.q1("SELECT cena FROM ceny_grup WHERE grupa=?", (g,))
-            self.dodaj(f"{baza} – {g}", PREFIKS_GRUPY + g, 0, c["cena"] if c else cena_dom, baza=baza)
+            c = cena_grupy(self.db, g)
+            self.dodaj(f"{baza} – {g}", PREFIKS_GRUPY + g, 0, c if c is not None else cena_dom, baza=baza)
 
     def dodaj(self, nazwa="Nowa pozycja", tryb="Ilość ręczna", ilosc=1, cena=0, baza=None):
         if not isinstance(nazwa, str):
@@ -5440,7 +5479,7 @@ class OknoZestawienia(QWidget):
             return
         tryb = self.t.cellWidget(i, 1).currentText() if self.t.cellWidget(i, 1) else ""
         if tryb.startswith(PREFIKS_GRUPY):
-            self.db.x("INSERT OR REPLACE INTO ceny_grup(grupa, cena) VALUES(?,?)", (tryb[len(PREFIKS_GRUPY):], c))
+            zapisz_cene_grupy(self.db, tryb[len(PREFIKS_GRUPY):], c)
         if tryb == ODGR_TRYB:
             u = wczytaj_ustawienia(); u["cena_odgr"] = c; zapisz_ustawienia(u)
 
@@ -5500,7 +5539,7 @@ class OknoZestawienia(QWidget):
             poz += 1
         for i, (n, t, il, c, w) in enumerate(self.wiersze()):
             if t.startswith(PREFIKS_GRUPY):
-                self.db.c.execute("INSERT OR REPLACE INTO ceny_grup(grupa, cena) VALUES(?,?)", (t[len(PREFIKS_GRUPY):], num(c) or 0))
+                zapisz_cene_grupy(self.db, t[len(PREFIKS_GRUPY):], num(c) or 0, False)
                 if byla_grupa:
                     continue
                 byla_grupa = True
