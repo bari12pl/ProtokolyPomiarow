@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.60"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.61"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -6422,6 +6422,14 @@ def sprawdz_norme(nr, wydanie, timeout=10):
         return "brak", "nie znaleziono w katalogu (sprawdź ręcznie na sklep.pkn.pl)"
     najnowsze = max(wyd)
     if not wydanie:
+        # norma bez roku: program pamięta najnowsze wydanie z pierwszego sprawdzenia i ostrzega, gdy pojawi się nowsze
+        u = wczytaj_ustawienia()
+        znane = u.setdefault("normy_znane", {})
+        pop = znane.get(nr)
+        if not pop:
+            znane[nr] = najnowsze; zapisz_ustawienia(u)
+        elif najnowsze > pop:
+            return "nowsza", f"w szablonie bez roku – pojawiło się nowe wydanie: {nr}:{najnowsze} (wcześniej najnowsze było {nr}:{pop})"
         return "info", f"w szablonie bez roku – najnowsze wydanie w katalogu: {nr}:{najnowsze}"
     if najnowsze > wydanie:
         return "nowsza", f"jest nowsze wydanie: {nr}:{najnowsze} (masz {nr}:{wydanie})"
@@ -6571,6 +6579,7 @@ class OknoAktualnosciNorm(QDialog):
         self.b_poz = btn("Sprawdź pozostałe", lambda: self.sprawdz(True), QStyle.SP_MediaPlay); h.addWidget(self.b_poz)
         self.b_spr = btn("Sprawdź wszystko od nowa", self.sprawdz, QStyle.SP_BrowserReload); h.addWidget(self.b_spr)
         h.addWidget(btn("Otwórz w przeglądarce", self.otworz, QStyle.SP_DirLinkIcon))
+        h.addWidget(btn("Popraw w szablonie", self.popraw, QStyle.SP_DialogApplyButton))
         self.l_wiedza = QLabel(opis_wiedzy_pkn()); self.l_wiedza.setStyleSheet("color:#555"); h.addWidget(self.l_wiedza)
         self.tylko = QCheckBox("Pokaż tylko do sprawdzenia"); self.tylko.setChecked(True); self.tylko.toggled.connect(self.pokaz); h.addWidget(self.tylko)
         h.addStretch(); bb = QDialogButtonBox(QDialogButtonBox.Close); bb.rejected.connect(self.reject); h.addWidget(bb)
@@ -6588,7 +6597,8 @@ class OknoAktualnosciNorm(QDialog):
 
     def pokaz(self):
         kolor = {"ok": "#2E7D32", "nowsza": "#C65911", "wycofana": "#C00000", "brak": "#777", "blad": "#777", "info": "#1F4E79", "nie": "#777"}
-        w = [x for x in self.wyniki if not self.tylko.isChecked() or x[2] in ("nowsza", "wycofana", "brak", "blad", "info", "nie")]
+        # „Pokaż tylko do sprawdzenia”: do poprawienia, nieznalezione i niesprawdzone; „bez roku” (informacja) ukryte
+        w = [x for x in self.wyniki if not self.tylko.isChecked() or x[2] in ("nowsza", "wycofana", "brak", "blad", "nie")]
         self.t.setRowCount(len(w))
         for i, (nr, wyd, stan, opis) in enumerate(w):
             for j, v in enumerate([nr, wyd or "(bez roku)", opis]):
@@ -6677,6 +6687,49 @@ class OknoAktualnosciNorm(QDialog):
         nr = self.t.item(r, 0).text() if r >= 0 and self.t.item(r, 0) else None
         if nr:
             webbrowser.open(url_normy_pkn(nr))
+
+    def popraw(self):
+        """Podmienia w szablonach wydanie normy na nowsze z katalogu – zawsze po potwierdzeniu."""
+        r = self.t.currentRow()
+        nr = self.t.item(r, 0).text() if r >= 0 and self.t.item(r, 0) else None
+        wiersz = next((x for x in self.wyniki if x[0] == nr), None)
+        if not wiersz:
+            QMessageBox.information(self, APP, "Zaznacz na liście normę do poprawienia."); return
+        nr, wyd, stan, opis = wiersz
+        if stan == "wycofana":
+            QMessageBox.information(self, APP, f"{nr}:{wyd} jest wycofana – program nie wie, co ją zastąpiło.\n\n"
+                                    "Sprawdź w przeglądarce (przycisk „Otwórz w przeglądarce”) i popraw ręcznie w Szablony → Edytuj.")
+            return
+        if stan != "nowsza":
+            QMessageBox.information(self, APP, "Przy tej normie nie ma czego poprawiać – poprawić można normy z nowszym wydaniem (pomarańczowe)."); return
+        m = re.search(re.escape(nr) + r":(\d{4}(?:-\d{2})?)", opis)
+        if not m:
+            return
+        nowe = m.group(1)
+        if not wyd:
+            # norma bez roku – w szablonie nic się nie zmienia, program tylko zapamiętuje nowe wydanie jako znane
+            if pytaj(self, f"W szablonie {nr} jest bez roku – czyli „w aktualnym wydaniu”, więc nic nie trzeba zmieniać.\n\n"
+                           f"Zapamiętać {nr}:{nowe} jako znane wydanie (ostrzeżenie zniknie do następnej zmiany)?"):
+                u = wczytaj_ustawienia(); u.setdefault("normy_znane", {})[nr] = nowe; zapisz_ustawienia(u)
+                self._ustaw_wynik(nr, "info", f"w szablonie bez roku – najnowsze wydanie w katalogu: {nr}:{nowe}")
+            return
+        stary, nowy = f"{nr}:{wyd}", f"{nr}:{nowe}"
+        szabl = [t for t in self.db.q("SELECT id, tytul, tresc FROM szablony") if stary in (t["tresc"] or "")]
+        if not szabl:
+            QMessageBox.information(self, APP, f"Nie znalazłem „{stary}” w żadnym szablonie."); return
+        if not pytaj(self, f"Zamienić w szablonach:\n\n   {stary}   →   {nowy}\n\n"
+                           "Szablony: " + ", ".join(t["tytul"] for t in szabl) + "\n\n"
+                           "Zmienią się tylko szablony (dla nowych protokołów). Dokumenty w już zrobionych protokołach zostają bez zmian."):
+            return
+        for t in szabl:
+            self.db.c.execute("UPDATE szablony SET tresc=? WHERE id=?", (t["tresc"].replace(stary, nowy), t["id"]))
+        self.db.c.commit()
+        self._ustaw_wynik(nr, "ok", f"poprawiono w szablonie: {nowy} (było {stary})", nowe)
+
+    def _ustaw_wynik(self, nr, stan, opis, wyd=None):
+        self.wyniki = [(x[0], wyd if wyd is not None else x[1], stan, opis) if x[0] == nr else tuple(x) for x in self.wyniki]
+        zapisz_wyniki_norm(self.wyniki, data=False)
+        self.pokaz()
 
     def reject(self):
         self._stop = True
