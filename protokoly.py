@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.63"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.64"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -4962,7 +4962,7 @@ def html_protokolu(db, pid, strony=None):
     if D("tytul"):
         cos_jest[0] = True
         h.append("<br><br><br>")
-        h.append(f'<h1>Protokół z pomiarów elektrycznych<br>nr {e(p["numer"])}</h1><br><br>')
+        h.append('<h1>Protokół z pomiarów elektrycznych' + (f'<br>nr {e(p["numer"])}' if D("nr_tytul") else "") + '</h1><br><br>')
         h.append('<p style="font-size:16pt; margin-left:40px">' + "<br>".join(e(TYPY[t]["tytul"]) for t in typy_uzyte) + "</p><br>")
         h.append('<p style="font-size:16pt; margin-left:40px">Zleceniodawca</p>')
         h.append(f'<p align="center"><span style="font-size:17pt; font-weight:bold">{e(p["zlec_nazwa"])}<br>{e(p["zlec_adres"])}</span></p><br>')
@@ -5133,6 +5133,7 @@ def html_protokolu(db, pid, strony=None):
 # Części wydruku: (klucz, nazwa, drukować domyślnie, od nowej strony domyślnie albo None, gdy nie dotyczy)
 CZESCI_DRUKU = [
     ("tytul", "Strona tytułowa", True, None),
+    ("nr_tytul", "Numer protokołu na stronie tytułowej („nr 1/2026”)", True, None),
     ("glowka", "Tytuł „Protokół nr …” z datą dokumentu (na 2. stronie)", True, None),
     ("spis", "Spis treści", True, None),
     ("nag", "Nagłówek (zleceniodawca, obiekt, data)", True, False),
