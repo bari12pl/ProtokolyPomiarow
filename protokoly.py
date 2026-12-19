@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.56"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.57"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -5318,20 +5318,40 @@ def policz(db, pids, tryb):
     return wynik
 
 
+ODGR_NAZWA = "Pomiary instalacji odgromowej – złącza kontrolne"
+ODGR_TRYB = "Pomiary ODGR (każdy obwód)"
+
+
+def klucz_alfabetu(tekst):
+    """Sortowanie po polsku: A, Ą, B, C, Ć… bez względu na wielkość liter; liczby w nazwach rosnąco (2 przed 10)."""
+    from PySide6.QtCore import QCollator, QLocale
+    if not hasattr(klucz_alfabetu, "_k"):
+        k = QCollator(QLocale(QLocale.Polish, QLocale.Poland)); k.setCaseSensitivity(Qt.CaseInsensitive); k.setNumericMode(True)
+        klucz_alfabetu._k = k
+    return klucz_alfabetu._k.sortKey(tekst or "")
+
+
 class OknoZestawienia(QWidget):
+    """Zestawienie cen. Wszystko zapisuje się samo: ceny (osobno dla każdej nazwy pomieszczeń – Mieszkanie, ADM, Lokal…),
+    pozycje dodane ręcznie, ODGR i ustawienie sortowania. Po ponownym uruchomieniu programu jest tak, jak zostawiłeś."""
     def __init__(self, glowne, db, pids):
         super().__init__()
         self.gl, self.db, self.pids = glowne, db, pids
+        self.blok = True
         lay = QVBoxLayout(self)
         h = QHBoxLayout()
         h.addWidget(btn("Przelicz", self.przelicz, QStyle.SP_BrowserReload))
         h.addWidget(btn("Dodaj pozycję", self.dodaj, QStyle.SP_FileIcon))
+        h.addWidget(btn("Dodaj ODGR", self.dodaj_odgr, QStyle.SP_FileIcon))
         h.addWidget(btn("Usuń pozycję", self.usun, QStyle.SP_TrashIcon))
-        h.addWidget(btn("Zapisz jako domyślne (ceny i pozycje)", self.zapisz_dom, QStyle.SP_DialogSaveButton))
+        self.az = QCheckBox("Sortuj alfabetycznie")
+        self.az.setChecked(bool(wczytaj_ustawienia().get("zest_az", True)))
+        self.az.setToolTip("Pozycje w kolejności alfabetycznej (A–Z). Wyłącz, żeby zostawić własną kolejność.")
+        h.addWidget(self.az)
         h.addWidget(btn("Kopiuj do schowka", self.kopiuj))
         h.addWidget(btn("Podgląd wydruku", self.drukuj, QStyle.SP_FileDialogContentsView))
         h.addStretch()
-        h.addWidget(btn("Zamknij", lambda: self.gl.zamknij_karte(self), QStyle.SP_DialogCloseButton))
+        h.addWidget(btn("Zamknij", self.zamknij, QStyle.SP_DialogCloseButton))
         lay.addLayout(h)
         prot = [db.q1("SELECT numer, zlec_nazwa, obiekt_nazwa FROM protokoly WHERE id=?", (p,)) for p in pids]
         self.opis = "Zestawienie dotyczy następujących protokołów:\n" + "\n".join(f'  – {r["numer"]}  {r["zlec_nazwa"] or ""}  {r["obiekt_nazwa"] or ""}' for r in prot)
@@ -5345,59 +5365,106 @@ class OknoZestawienia(QWidget):
         self.suma = QLabel(); f = self.suma.font(); f.setBold(True); f.setPointSize(f.pointSize() + 2); self.suma.setFont(f)
         self.suma.setAlignment(Qt.AlignRight)
         lay.addWidget(self.suma)
-        lay.addWidget(QLabel("Pomieszczenia są liczone osobno wg nazwy (np. Mieszkanie 1, 2, 3… = „Mieszkanie”, osobno „ADM”) – "
-                             "każda nazwa ma swoją cenę, którą program zapamiętuje.\n„Co liczyć” wybierasz z listy w każdym wierszu. "
-                             "„Ilość ręczna” – wpisz ilość sam. Pomieszczenie liczy się raz, jeśli ma choć jeden pomiar."))
-        self.blok = False
+        lay.addWidget(QLabel("Każda nazwa obiektu z protokołu ma osobny wiersz i osobną cenę (Mieszkanie 1, 2, 3… = „Mieszkanie”, "
+                             "osobno „ADM”, „Lokal” itd.). Obiekt liczy się raz, jeśli ma choć jeden pomiar (ODGR liczony osobno).\n"
+                             "<b>Wszystko zapisuje się samo</b> – ceny, dodane pozycje i ODGR będą po ponownym uruchomieniu. "
+                             "„Ilość ręczna” – ilość wpisujesz sam.".replace("<b>", "").replace("</b>", "")))
         self.grupy = grupy_pomieszczen(db, pids)
-        for r in db.q("SELECT * FROM zest_pozycje ORDER BY poz"):
-            if r["tryb"] in (TRYB_GRUPY, "Pomieszczenia (każde raz)") and self.grupy:
-                # osobny wiersz i osobna (zapamiętana) cena dla każdej nazwy pomieszczeń: Mieszkanie, ADM, Lokal…
-                for g in self.grupy:
-                    c = db.q1("SELECT cena FROM ceny_grup WHERE grupa=?", (g,))
-                    self.dodaj(f'{r["nazwa"]} – {g}', PREFIKS_GRUPY + g, 0, c["cena"] if c else r["cena"], baza=r["nazwa"])
+        poz = db.q("SELECT * FROM zest_pozycje ORDER BY poz")
+        if self.grupy and not any(r["tryb"] in (TRYB_GRUPY, "Pomieszczenia (każde raz)") for r in poz):
+            self._wiersze_grup("Pomiary instalacji elektrycznej", 0)
+        for r in poz:
+            if r["tryb"] in (TRYB_GRUPY, "Pomieszczenia (każde raz)"):
+                if self.grupy:
+                    self._wiersze_grup(r["nazwa"], r["cena"])
             else:
                 self.dodaj(r["nazwa"], r["tryb"], r["ilosc"], r["cena"])
+        self.blok = False
+        self.az.toggled.connect(self._zmien_sort)
+        self.sortuj()
         self.przelicz()
+
+    def _wiersze_grup(self, baza, cena_dom):
+        """Osobny wiersz i osobna (zapamiętana) cena dla każdej nazwy obiektu: Mieszkanie, ADM, Lokal…"""
+        for g in sorted(self.grupy, key=klucz_alfabetu):
+            c = self.db.q1("SELECT cena FROM ceny_grup WHERE grupa=?", (g,))
+            self.dodaj(f"{baza} – {g}", PREFIKS_GRUPY + g, 0, c["cena"] if c else cena_dom, baza=baza)
 
     def dodaj(self, nazwa="Nowa pozycja", tryb="Ilość ręczna", ilosc=1, cena=0, baza=None):
         if not isinstance(nazwa, str):
             nazwa, tryb, ilosc, cena = "Nowa pozycja", "Ilość ręczna", 1, 0
+        stary = self.blok
         self.blok = True
         i = self.t.rowCount(); self.t.insertRow(i)
         it_n = QTableWidgetItem(nazwa); it_n.setData(Qt.UserRole, baza); self.t.setItem(i, 0, it_n)
         cb = QComboBox(); cb.addItems(tryby_liczenia([PREFIKS_GRUPY + g for g in getattr(self, "grupy", {})])); cb.setCurrentText(tryb)
-        cb.currentTextChanged.connect(lambda *_: self.przelicz())
+        cb.currentTextChanged.connect(lambda *_: (self.przelicz(), self.autozapis()))
         self.t.setCellWidget(i, 1, cb)
         self.t.setItem(i, 2, QTableWidgetItem(fmt(ilosc or 0)))
         self.t.setItem(i, 3, QTableWidgetItem(f"{(cena or 0):.2f}".replace(".", ",")))
         w = QTableWidgetItem(""); w.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable); self.t.setItem(i, 4, w)
-        self.blok = False
-        self.przelicz()
+        self.blok = stary
+        if not self.blok:
+            self.przelicz(); self.autozapis()
+            self.t.setCurrentCell(i, 0)
+
+    def dodaj_odgr(self):
+        for i in range(self.t.rowCount()):
+            if self.t.cellWidget(i, 1).currentText() == ODGR_TRYB:
+                self.t.setCurrentCell(i, 3)
+                QMessageBox.information(self, APP, "Pozycja ODGR już jest w zestawieniu – wpisz jej cenę w kolumnie „Cena”.")
+                return
+        c = num(str(wczytaj_ustawienia().get("cena_odgr", 0))) or 0
+        self.dodaj(ODGR_NAZWA, ODGR_TRYB, 0, c)
+        self.sortuj()
 
     def usun(self):
         r = self.t.currentRow()
         if r >= 0:
-            self.t.removeRow(r); self.przelicz()
+            self.t.removeRow(r); self.przelicz(); self.autozapis()
 
     def zmiana(self, i, j):
-        if not self.blok and j in (2, 3):
-            if j == 3:
-                self.zapamietaj_cene(i)
+        if self.blok:
+            return
+        if j == 3:
+            self.zapamietaj_cene(i)
+        if j in (2, 3):
             self.przelicz()
+        if j in (0, 2, 3):
+            self.autozapis()
 
     def zapamietaj_cene(self, i):
-        """Wpisana cena zostaje zapamiętana: dla nazwy pomieszczeń (np. ADM) albo dla pozycji o tej nazwie."""
+        """Wpisana cena zostaje zapamiętana od razu: dla nazwy obiektu (np. ADM), dla ODGR i dla pozycji."""
         c = num(self.t.item(i, 3).text())
         if c is None:
             return
         tryb = self.t.cellWidget(i, 1).currentText() if self.t.cellWidget(i, 1) else ""
         if tryb.startswith(PREFIKS_GRUPY):
             self.db.x("INSERT OR REPLACE INTO ceny_grup(grupa, cena) VALUES(?,?)", (tryb[len(PREFIKS_GRUPY):], c))
-        else:
-            self.db.x("UPDATE zest_pozycje SET cena=? WHERE nazwa=?", (c, self.t.item(i, 0).text()))
+        if tryb == ODGR_TRYB:
+            u = wczytaj_ustawienia(); u["cena_odgr"] = c; zapisz_ustawienia(u)
+
+    def _zmien_sort(self, v):
+        u = wczytaj_ustawienia(); u["zest_az"] = bool(v); zapisz_ustawienia(u)
+        self.sortuj()
+
+    def sortuj(self):
+        if not self.az.isChecked():
+            return
+        dane = [(self.t.item(i, 0).text(), self.t.cellWidget(i, 1).currentText(), self.t.item(i, 2).text(),
+                 self.t.item(i, 3).text(), self.t.item(i, 0).data(Qt.UserRole)) for i in range(self.t.rowCount())]
+        posort = sorted(dane, key=lambda d: klucz_alfabetu(d[0]))
+        if posort == dane:
+            return
+        stary = self.blok; self.blok = True
+        self.t.setRowCount(0)
+        for n, t, il, c, baza in posort:
+            self.dodaj(n, t, num(il) or 0, num(c) or 0, baza=baza)
+        self.blok = stary
+        self.przelicz(); self.autozapis()
 
     def przelicz(self):
+        stary = self.blok
         self.blok = True
         suma = 0
         for i in range(self.t.rowCount()):
@@ -5412,16 +5479,25 @@ class OknoZestawienia(QWidget):
             self.t.item(i, 4).setText(f"{il * c:,.2f} zł".replace(",", " ").replace(".", ","))
             suma += il * c
         self.suma.setText(f"Cena całkowita: {suma:,.2f} zł".replace(",", " ").replace(".", ","))
-        self.blok = False
+        self.blok = stary
 
     def wiersze(self):
         return [(self.t.item(i, 0).text(), self.t.cellWidget(i, 1).currentText(), self.t.item(i, 2).text(),
                  self.t.item(i, 3).text(), self.t.item(i, 4).text()) for i in range(self.t.rowCount())]
 
-    def zapisz_dom(self):
+    def autozapis(self):
+        """Zapisuje pozycje i ceny od razu po każdej zmianie – nie trzeba niczego klikać."""
+        if self.blok:
+            return
+        stare_grupy = [] if self.grupy else self.db.q("SELECT nazwa, tryb, cena FROM zest_pozycje WHERE tryb IN (?,?) ORDER BY poz",
+                                                       (TRYB_GRUPY, "Pomieszczenia (każde raz)"))
         self.db.c.execute("DELETE FROM zest_pozycje")
         byla_grupa = False
         poz = 0
+        for r in stare_grupy[:1]:
+            # w tym zestawieniu nie ma obiektów z nazwami – zachowaj pozycję z cenami obiektów na następne razy
+            self.db.c.execute("INSERT INTO zest_pozycje(nazwa,tryb,ilosc,cena,poz) VALUES(?,?,0,?,?)", (r["nazwa"], TRYB_GRUPY, r["cena"], poz))
+            poz += 1
         for i, (n, t, il, c, w) in enumerate(self.wiersze()):
             if t.startswith(PREFIKS_GRUPY):
                 self.db.c.execute("INSERT OR REPLACE INTO ceny_grup(grupa, cena) VALUES(?,?)", (t[len(PREFIKS_GRUPY):], num(c) or 0))
@@ -5430,11 +5506,18 @@ class OknoZestawienia(QWidget):
                 byla_grupa = True
                 n = self.t.item(i, 0).data(Qt.UserRole) or n.rsplit(" – ", 1)[0]
                 t = TRYB_GRUPY
+            if t == ODGR_TRYB:
+                u = wczytaj_ustawienia(); u["cena_odgr"] = num(c) or 0; zapisz_ustawienia(u)
             self.db.c.execute("INSERT INTO zest_pozycje(nazwa,tryb,ilosc,cena,poz) VALUES(?,?,?,?,?)",
                               (n, t, num(il) if t == "Ilość ręczna" else 0, num(c) or 0, poz))
             poz += 1
         self.db.c.commit()
-        QMessageBox.information(self, APP, "Zapisano. Te pozycje i ceny będą proponowane w kolejnych zestawieniach.")
+
+    def zamknij(self):
+        from PySide6.QtCore import QModelIndex
+        self.t.setCurrentIndex(QModelIndex())  # zatwierdza wpisywaną właśnie cenę, zanim karta się zamknie
+        self.autozapis()
+        self.gl.zamknij_karte(self)
 
     def kopiuj(self):
         linie = ["Rodzaj czynności\tIlość\tCena\tWartość"] + [f"{n}\t{il}\t{c}\t{w}" for n, t, il, c, w in self.wiersze()]
