@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.62"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.63"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -6436,10 +6436,32 @@ def sprawdz_norme(nr, wydanie, timeout=10):
         return "info", f"w szablonie bez roku – najnowsze wydanie w katalogu: {nr}:{najnowsze}"
     if najnowsze > wydanie:
         return "nowsza", f"jest nowsze wydanie: {nr}:{najnowsze} (masz {nr}:{wydanie})"
-    poz = tekst.find(f"{nr}:{wydanie}")
-    if poz >= 0 and re.search(r"wycofan", tekst[poz:poz + 200], re.I):
-        return "wycofana", f"{nr}:{wydanie} – w katalogu oznaczona jako wycofana"
+    st = status_w_katalogu(tekst, nr, wydanie)
+    if st is not None and st[0]:
+        zast = st[1]
+        return "wycofana", f"{nr}:{wydanie} – wycofana" + (f" i zastąpiona przez {zast}" if zast else " (w katalogu)")
     return "ok", "aktualna"
+
+
+def status_w_katalogu(tekst, nr, wydanie):
+    """Czyta status z wyników sklepu PKN – osobno dla każdej pozycji (każda kończy się „Dowiedz się więcej”).
+    Pozycja: „PN-EN 60038:2011 - wersja angielska  Wycofana i zastąpiona przez PN-EN 60038:2012 …”.
+    Zwraca (czy_wycofana, zastępca albo None) dla pozycji o tytule nr:wydanie, albo None, gdy jej nie ma.
+    Wzmianki w „zastąpiona przez …” innych pozycji nie są brane jako tytuł."""
+    wzor = re.escape(f"{nr}:{wydanie}").replace("\\ ", " ?").replace("\\-", "-") + r"(?![\d-]*\d)"
+    wynik = None
+    for blok in re.split(r"Dowiedz si[ęe] wi[ęe]cej", tekst):
+        for m in re.finditer(wzor, blok):
+            if re.search(r"przez\s*$", blok[max(0, m.start() - 12):m.start()], re.I):
+                continue  # to tylko odnośnik „zastąpiona przez …”
+            reszta = blok[m.end():]
+            wyc = re.search(r"wycofan", reszta, re.I)
+            if not wyc:
+                return (False, None)  # choć jedna wersja (np. polska) jest aktualna
+            z = re.search(r"zast[ąa]piona\s+przez\s+(" + WZOR_NORMY.pattern + r")", reszta, re.I)
+            wynik = (True, z.group(1).strip() if z else None)
+            break
+    return wynik
 
 
 PRZERWA_PKN = 20       # sekundy między zapytaniami – tempo człowieka szukającego norm
@@ -6701,8 +6723,14 @@ class OknoAktualnosciNorm(QDialog):
             QMessageBox.information(self, APP, "Zaznacz na liście normę do poprawienia."); return
         nr, wyd, stan, opis = wiersz
         if stan == "wycofana":
-            QMessageBox.information(self, APP, f"{nr}:{wyd} jest wycofana – program nie wie, co ją zastąpiło.\n\n"
-                                    "Sprawdź w przeglądarce (przycisk „Otwórz w przeglądarce”) i popraw ręcznie w Szablony → Edytuj.")
+            z = re.search(r"zastąpiona przez (.+)$", opis)
+            if not z:
+                QMessageBox.information(self, APP, f"{nr}:{wyd} jest wycofana – program nie wie, co ją zastąpiło.\n\n"
+                                        "Sprawdź w przeglądarce (przycisk „Otwórz w przeglądarce”) i popraw ręcznie w Szablony → Edytuj.")
+                return
+            self._podmien(nr, wyd, f"{nr}:{wyd}", z.group(1).strip(),
+                          "Uwaga: wycofaną normę czasem nadal wskazują przepisy (np. rozporządzenie) – wtedy lepiej zostawić ją "
+                          "i dopisać nową ręcznie.\n\n")
             return
         if stan != "nowsza":
             QMessageBox.information(self, APP, "Przy tej normie nie ma czego poprawiać – poprawić można normy z nowszym wydaniem (pomarańczowe)."); return
@@ -6717,18 +6745,20 @@ class OknoAktualnosciNorm(QDialog):
                 u = wczytaj_ustawienia(); u.setdefault("normy_znane", {})[nr] = nowe; zapisz_ustawienia(u)
                 self._ustaw_wynik(nr, "info", f"w szablonie bez roku – najnowsze wydanie w katalogu: {nr}:{nowe}")
             return
-        stary, nowy = f"{nr}:{wyd}", f"{nr}:{nowe}"
+        self._podmien(nr, wyd, f"{nr}:{wyd}", f"{nr}:{nowe}", "", nowe)
+
+    def _podmien(self, nr, wyd, stary, nowy, uwaga="", nowe_wyd=None):
         szabl = [t for t in self.db.q("SELECT id, tytul, tresc FROM szablony") if stary in (t["tresc"] or "")]
         if not szabl:
             QMessageBox.information(self, APP, f"Nie znalazłem „{stary}” w żadnym szablonie."); return
         if not pytaj(self, f"Zamienić w szablonach:\n\n   {stary}   →   {nowy}\n\n"
-                           "Szablony: " + ", ".join(t["tytul"] for t in szabl) + "\n\n"
+                           "Szablony: " + ", ".join(t["tytul"] for t in szabl) + "\n\n" + uwaga +
                            "Zmienią się tylko szablony (dla nowych protokołów). Dokumenty w już zrobionych protokołach zostają bez zmian."):
             return
         for t in szabl:
             self.db.c.execute("UPDATE szablony SET tresc=? WHERE id=?", (t["tresc"].replace(stary, nowy), t["id"]))
         self.db.c.commit()
-        self._ustaw_wynik(nr, "ok", f"poprawiono w szablonie: {nowy} (było {stary})", nowe)
+        self._ustaw_wynik(nr, "ok", f"poprawiono w szablonie: {nowy} (było {stary})", nowe_wyd)
 
     def _ustaw_wynik(self, nr, stan, opis, wyd=None):
         self.wyniki = [(x[0], wyd if wyd is not None else x[1], stan, opis) if x[0] == nr else tuple(x) for x in self.wyniki]
