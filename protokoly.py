@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.65"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.66"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -4912,20 +4912,10 @@ def _urzadzenie_96dpi():
     return _URZ
 
 
-def tytul_z_ukladem(typ, uklady):
-    """Tytuł pomiaru z układem sieci na końcu (jak „…instalacji elektrycznej TNS”), np. SWZ, RCD.
-    Pomiary RI mają układ już w tytule; pomiary bez układu sieci zostają bez zmian."""
+def tytul_druku(typ, *_):
+    """Tytuł pomiaru na wydruku ze skrótem z przodu, jak w drzewie: „SWZ – Badanie skuteczności…”, „RI-TNS – …”."""
     d = TYPY[typ]
-    tyt = d["tytul"]
-    if typ.startswith("RI-") or not any(p[0] == "ukl" for p in d["params"]):
-        return tyt
-    dom = next(p[3] for p in d["params"] if p[0] == "ukl")
-    u = []
-    for x in uklady:
-        x = x or dom
-        if x and x not in u:
-            u.append(x)
-    return tyt + (" w układzie " + ", ".join(u) if u else "")
+    return f'{d.get("skrot") or typ} – {d["tytul"]}'
 
 
 def html_protokolu(db, pid, strony=None):
@@ -4980,7 +4970,7 @@ def html_protokolu(db, pid, strony=None):
         h.append("<br><br><br>")
         h.append('<h1>Protokół z pomiarów elektrycznych' + (f'<br>nr {e(p["numer"])}' if D("nr_tytul") else "") + '</h1><br><br>')
         h.append('<p style="font-size:16pt; margin-left:40px">' +
-                 "<br>".join(e(tytul_z_ukladem(t, [x["params"].get("ukl") for _, x in tabele if x["typ"] == t])) for t in typy_uzyte) + "</p><br>")
+                 "<br>".join(e(tytul_druku(t, [x["params"].get("ukl") for _, x in tabele if x["typ"] == t])) for t in typy_uzyte) + "</p><br>")
         h.append('<p style="font-size:16pt; margin-left:40px">Zleceniodawca</p>')
         h.append(f'<p align="center"><span style="font-size:17pt; font-weight:bold">{e(p["zlec_nazwa"])}<br>{e(p["zlec_adres"])}</span></p><br>')
         h.append('<p style="font-size:16pt; margin-left:40px">Obiekt</p>')
@@ -5001,7 +4991,7 @@ def html_protokolu(db, pid, strony=None):
     ost_o, ost_typ = object(), None
     for n, (o, t) in enumerate(tab):
         oi = idx_o.setdefault(id(o), len(idx_o)) if o is not None else None
-        tytul = tytul_z_ukladem(t["typ"], [t["params"].get("ukl")])
+        tytul = tytul_druku(t["typ"], [t["params"].get("ukl")])
         nag = []  # (poziom h2/h3, tekst, klucz, nowa_strona)
         if op["kolejnosc"] == "rodzaje":
             if t["typ"] != ost_typ:
