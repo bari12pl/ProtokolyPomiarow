@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.67"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.68"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -1279,6 +1279,12 @@ TYPY_DODATKOWE = {
 for _k, _v in TYPY_DODATKOWE.items():
     _v.setdefault("skrot", "RI-PODL" if _k == "PODL" else _k)
     TYPY[_k] = _v
+
+# RI-TNS / RI-TNC / RI-TT: układ jest już w skrócie – nie powtarzaj go na końcu nazwy (drzewo, wydruk, strona tytułowa)
+for _k in ("RI-TNS", "RI-TNC", "RI-TT"):
+    _u = _k.split("-", 1)[1]
+    if TYPY[_k]["tytul"].endswith(" " + _u):
+        TYPY[_k]["tytul"] = TYPY[_k]["tytul"][:-len(_u) - 1]
 
 KOLEJNOSC_TYPOW = ["OGL", "SWZ", "SWZL", "ODBRCD", "RCD", "RI-TNS", "RI-TNC", "RI-TT", "RI-ZWAR", "KABLE", "KABLESTER", "PNK", "RIURZ",
                    "UZIOM", "ODGR", "Ro", "OSW", "OSWE", "OSWL", "OSWT", "PAT", "ENARZ", "SPAW", "PV", "TR", "POCHR", "USZK", "DOK",
@@ -5031,8 +5037,12 @@ def html_protokolu(db, pid, strony=None):
         cos_jest[0] = True
         h.append("<br><br><br>")
         h.append('<h1>Protokół z pomiarów elektrycznych' + (f'<br>nr {e(p["numer"])}' if D("nr_tytul") else "") + '</h1><br><br>')
-        h.append('<p style="font-size:16pt; margin-left:40px">' +
-                 "<br>".join(e(tytul_druku(t, [x["params"].get("ukl") for _, x in tabele if x["typ"] == t])) for t in typy_uzyte) + "</p><br>")
+        # rodzaje pomiarów jako tabelka: skrót | opis – równe zawijanie i odstęp między pozycjami
+        h.append('<table style="margin-left:40px" cellspacing="0" cellpadding="4">' +
+                 "".join(f'<tr><td valign="top" style="font-size:14pt; white-space:nowrap; padding-right:16px; padding-bottom:6px">'
+                         f'<span style="font-size:14pt; font-weight:bold">{e(TYPY[t].get("skrot") or t)}</span></td>'
+                         f'<td valign="top" style="padding-bottom:6px"><span style="font-size:14pt">{e(TYPY[t]["tytul"])}</span></td></tr>' for t in typy_uzyte) +
+                 "</table><br>")
         h.append('<p style="font-size:16pt; margin-left:40px">Zleceniodawca</p>')
         h.append(f'<p align="center"><span style="font-size:17pt; font-weight:bold">{e(p["zlec_nazwa"])}<br>{e(p["zlec_adres"])}</span></p><br>')
         h.append('<p style="font-size:16pt; margin-left:40px">Obiekt</p>')
@@ -6666,6 +6676,7 @@ class OknoAktualnosciNorm(QDialog):
         super().__init__(rodzic)
         self.db = db
         self.setWindowTitle("Aktualność norm – katalog PKN")
+        self.setWindowFlags(self.windowFlags() | Qt.WindowMinMaxButtonsHint)
         self.resize(980, 580)
         lay = QVBoxLayout(self)
         lay.addWidget(QLabel("Program sprawdza w katalogu PKN normy z Twoich szablonów. <b>Niczego sam nie zmienia</b> – "
