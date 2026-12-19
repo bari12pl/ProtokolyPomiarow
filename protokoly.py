@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.59"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.60"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -6107,7 +6107,6 @@ class Glowne(QMainWindow):
         if u.get("normy_proba") == dzis or not lista:
             return  # dziś już próbowano – nie pytaj PKN przy każdym uruchomieniu
         u["normy_proba"] = dzis; zapisz_ustawienia(u)
-        czekaj = int(u.get("normy_czekaj", CZEKAJ_PKN_MIN))
         nowe = []
 
         def po_normie(n, w):
@@ -6115,7 +6114,7 @@ class Glowne(QMainWindow):
             zapisz_wyniki_norm(scal_wyniki_norm(zostaw, nowe, wszystkie), data=pora)
 
         def praca():
-            sprawdz_liste_norm(lista, po_normie=po_normie, czekaj_min=czekaj)
+            sprawdz_liste_norm(lista, po_normie=po_normie)
             if any(x[2] in ("nowsza", "wycofana") for x in nowe):
                 self._sygnal_normy.gotowe.emit()
         threading.Thread(target=praca, daemon=True).start()
@@ -6432,9 +6431,9 @@ def sprawdz_norme(nr, wydanie, timeout=10):
     return "ok", "aktualna"
 
 
-PRZERWA_PKN = 6        # sekundy między zapytaniami – szybkie zapytania jedno po drugim sklep PKN bierze za robota
-CZEKAJ_PKN_MIN = 5     # domyślnie: ile minut czekać, gdy PKN na chwilę odetnie połączenie (zmienia się w oknie)
-PROBY_PKN = 6          # ile razy czekać i próbować dalej, zanim program się podda
+PRZERWA_PKN = 20       # sekundy między zapytaniami – tempo człowieka szukającego norm
+SONDA_PKN_MIN = 5      # co ile minut w czasie blokady sprawdzać (jednym lekkim zapytaniem), czy sklep już odpowiada
+MAKS_BLOKADA_MIN = 120 # dłużej program nie czeka – reszta zostaje „nie sprawdzono”
 OPIS_NIESPRAWDZONEJ = "nie sprawdzono – kliknij „Sprawdź pozostałe”; dwuklik otwiera normę w przeglądarce"
 STANY_NIESPRAWDZONE = ("nie", "blad")
 
@@ -6450,12 +6449,35 @@ def _spij(sekundy, czy_stop, co_sekunde=None):
     return not czy_stop()
 
 
-def sprawdz_liste_norm(lista, czy_stop=lambda: False, po_normie=None, czekaj_min=None, na_czekanie=None):
-    """Sprawdza normy po kolei, z przerwą między zapytaniami. Gdy PKN przestanie odpowiadać (odcina połączenie po kilku
-    zapytaniach), program czeka czekaj_min minut i sprawdza dalej – do PROBY_PKN razy. Jeśli i to nie pomoże, pozostałe
-    normy oznacza jako „nie sprawdzono”. Zwraca (wyniki, czy_zostały_niesprawdzone)."""
-    czekaj = (CZEKAJ_PKN_MIN if czekaj_min is None else czekaj_min) * 60
-    wyniki, poddany, proby, i = [], False, 0, 0
+def pkn_odpowiada():
+    """Jedno lekkie zapytanie o stronę główną sklepu – czy blokada już minęła."""
+    tekst, blad = pobierz_strone_pkn("https://sklep.pkn.pl/", timeout=10)
+    return tekst is not None
+
+
+def wiedza_pkn():
+    """Co program sam zmierzył: po ilu zapytaniach PKN blokuje i na jak długo (None = jeszcze nie wiadomo)."""
+    u = wczytaj_ustawienia()
+    return u.get("pkn_limit"), u.get("pkn_blokada_min")
+
+
+def opis_wiedzy_pkn():
+    lim, mn = wiedza_pkn()
+    if not lim:
+        return "PKN jeszcze nie blokował – program nie zna jego limitu."
+    return f"Zmierzone: PKN blokuje po ok. {lim} zapytaniach" + (f" na ok. {mn} min." if mn else ".")
+
+
+def sprawdz_liste_norm(lista, czy_stop=lambda: False, po_normie=None, na_stan=None):
+    """Sprawdza normy po kolei, z przerwą między zapytaniami. Program sam uczy się limitu PKN:
+    gdy sklep przestanie odpowiadać, zapamiętuje, po ilu zapytaniach to nastąpiło, co SONDA_PKN_MIN minut sprawdza
+    stronę główną i mierzy, jak długo trwała blokada. Następnym razem robi przerwę, zanim dojdzie do limitu.
+    Zwraca (wyniki, czy_zostały_niesprawdzone)."""
+    import time
+    stan = na_stan or (lambda t: None)
+    wyniki, poddany, i = [], False, 0
+    od_przerwy = 0          # zapytania od ostatniej dłuższej przerwy
+    po_pauzie = False       # czy ostatnia seria zaczęła się po przerwie programu (a nie po zmierzonej blokadzie)
     pierwsze = True
     while i < len(lista):
         if czy_stop():
@@ -6464,24 +6486,52 @@ def sprawdz_liste_norm(lista, czy_stop=lambda: False, po_normie=None, czekaj_min
         if poddany:
             w = (nr, wyd, "nie", OPIS_NIESPRAWDZONEJ)
         else:
+            lim, mn = wiedza_pkn()
+            if lim and mn and od_przerwy >= max(1, lim - 1):
+                # przerwa, zanim PKN zablokuje – tyle, ile trwała zmierzona blokada (+ zapas)
+                if not _spij((mn + 1) * 60, czy_stop, lambda r: stan(
+                        f"Przerwa, żeby PKN nie zablokował (po {od_przerwy} normach) – sprawdzam dalej za {r // 60}:{r % 60:02d}.")):
+                    break
+                od_przerwy, pierwsze, po_pauzie = 0, True, True
             if not pierwsze and not _spij(PRZERWA_PKN, czy_stop):
                 break
             pierwsze = False
-            stan, opis = sprawdz_norme(nr, wyd)
-            if stan == "blad":
-                proby += 1
-                if proby <= PROBY_PKN and czekaj > 0:
-                    if not _spij(czekaj, czy_stop, (lambda r, p=proby: na_czekanie(r, p)) if na_czekanie else None):
+            stan(f"Sprawdzam {nr}…")
+            s_, opis = sprawdz_norme(nr, wyd)
+            if s_ == "blad":
+                # blokada: zapamiętaj limit i zmierz jej czas
+                u = wczytaj_ustawienia()
+                if po_pauzie and u.get("pkn_blokada_min"):
+                    # mimo przerwy PKN zablokował – przerwa była za krótka (limitu nie zmniejszaj)
+                    u["pkn_blokada_min"] = int(u["pkn_blokada_min"]) + 5
+                elif od_przerwy:
+                    u["pkn_limit"] = od_przerwy
+                zapisz_ustawienia(u)
+                start = time.time()
+                odblok = False
+                while (time.time() - start) / 60 < MAKS_BLOKADA_MIN:
+                    if not _spij(SONDA_PKN_MIN * 60, czy_stop, lambda r: stan(
+                            f"<b>PKN zablokował połączenie</b> (po {od_przerwy} normach) – trwa już "
+                            f"{int((time.time() - start) // 60)} min; sprawdzę, czy minęła, za {r // 60}:{r % 60:02d}.")):
                         break
-                    if na_czekanie:
-                        na_czekanie(-1, proby)
-                    pierwsze = True
+                    if pkn_odpowiada():
+                        odblok = True
+                        break
+                if czy_stop():
+                    break
+                if odblok:
+                    u = wczytaj_ustawienia()
+                    zmierzone = max(1, round((time.time() - start) / 60) + 1)
+                    u["pkn_blokada_min"] = max(zmierzone, int(u.get("pkn_blokada_min") or 0)) if po_pauzie else zmierzone
+                    zapisz_ustawienia(u)
+                    stan(f"PKN znowu odpowiada (blokada ok. {u['pkn_blokada_min']} min) – sprawdzam dalej.")
+                    od_przerwy, pierwsze, po_pauzie = 0, True, False
                     continue  # ta sama norma jeszcze raz
                 poddany = True
-                w = (nr, wyd, "nie", OPIS_NIESPRAWDZONEJ + " (" + opis.split(": ", 1)[-1][:80] + ")")
+                w = (nr, wyd, "nie", OPIS_NIESPRAWDZONEJ)
             else:
-                proby = 0
-                w = (nr, wyd, stan, opis)
+                od_przerwy += 1
+                w = (nr, wyd, s_, opis)
         wyniki.append(w)
         if po_normie:
             po_normie(len(wyniki), list(w))
@@ -6521,11 +6571,7 @@ class OknoAktualnosciNorm(QDialog):
         self.b_poz = btn("Sprawdź pozostałe", lambda: self.sprawdz(True), QStyle.SP_MediaPlay); h.addWidget(self.b_poz)
         self.b_spr = btn("Sprawdź wszystko od nowa", self.sprawdz, QStyle.SP_BrowserReload); h.addWidget(self.b_spr)
         h.addWidget(btn("Otwórz w przeglądarce", self.otworz, QStyle.SP_DirLinkIcon))
-        h.addWidget(QLabel("Gdy PKN odetnie, czekaj:"))
-        self.czekaj = QSpinBox(); self.czekaj.setRange(1, 60); self.czekaj.setSuffix(" min")
-        self.czekaj.setValue(int(wczytaj_ustawienia().get("normy_czekaj", CZEKAJ_PKN_MIN)))
-        self.czekaj.setToolTip("Ile minut program czeka, gdy katalog PKN przestanie odpowiadać, zanim sprawdzi dalej.")
-        self.czekaj.valueChanged.connect(self._zapisz_czekaj); h.addWidget(self.czekaj)
+        self.l_wiedza = QLabel(opis_wiedzy_pkn()); self.l_wiedza.setStyleSheet("color:#555"); h.addWidget(self.l_wiedza)
         self.tylko = QCheckBox("Pokaż tylko do sprawdzenia"); self.tylko.setChecked(True); self.tylko.toggled.connect(self.pokaz); h.addWidget(self.tylko)
         h.addStretch(); bb = QDialogButtonBox(QDialogButtonBox.Close); bb.rejected.connect(self.reject); h.addWidget(bb)
         lay.addLayout(h)
@@ -6539,9 +6585,6 @@ class OknoAktualnosciNorm(QDialog):
         else:
             self.wyniki = scal_wyniki_norm(stare, [], wszystkie) if wszystkie else [tuple(x) for x in stare]
         self.pokaz()
-
-    def _zapisz_czekaj(self, v):
-        u = wczytaj_ustawienia(); u["normy_czekaj"] = int(v); zapisz_ustawienia(u)
 
     def pokaz(self):
         kolor = {"ok": "#2E7D32", "nowsza": "#C65911", "wycofana": "#C00000", "brak": "#777", "blad": "#777", "info": "#1F4E79", "nie": "#777"}
@@ -6588,21 +6631,17 @@ class OknoAktualnosciNorm(QDialog):
         self.pods.setText(f"Sprawdzam {len(lista)} norm – między normami {PRZERWA_PKN} s przerwy.")
         self._syg = _SygnalNorm(); self._syg.wynik.connect(self._dodaj_wynik); self._syg.koniec.connect(self._koniec)
         self._syg.czekam.connect(self._czekam)
-        czekaj = self.czekaj.value()
 
         def praca():
             self._zostaly = sprawdz_liste_norm(lista, lambda: self._stop, lambda n, w: self._syg.wynik.emit(n, w),
-                                               czekaj, lambda r, p: self._syg.czekam.emit(r, p))[1]
+                                               lambda t: self._syg.czekam.emit(t))[1]
             self._syg.koniec.emit()
         self._zostaly = True
         self._watek = threading.Thread(target=praca, daemon=True); self._watek.start()
 
-    def _czekam(self, reszta, proba):
-        if reszta < 0:
-            self.pods.setText(f"Sprawdzam dalej… ({len(self._nowe)} z {self._ile})")
-        else:
-            self.pods.setText(f"<b>PKN chwilowo nie odpowiada</b> – czekam {reszta // 60}:{reszta % 60:02d} i sprawdzam dalej "
-                              f"(przerwa {proba} z {PROBY_PKN}). Sprawdzono {len(self._nowe)} z {self._ile}.")
+    def _czekam(self, tekst):
+        self.pods.setText(tekst + f"  (sprawdzono {len(self._nowe)} z {self._ile})")
+        self.l_wiedza.setText(opis_wiedzy_pkn())
 
     def przerwij(self):
         self._stop = True
@@ -6646,7 +6685,7 @@ class OknoAktualnosciNorm(QDialog):
 
 class _SygnalNorm(QObject):
     wynik = Signal(int, list)
-    czekam = Signal(int, int)
+    czekam = Signal(str)
     koniec = Signal()
 
 
