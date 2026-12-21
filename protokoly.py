@@ -3,7 +3,7 @@
 import os, sys, json, copy, sqlite3, shutil, datetime, html, re, urllib.request, webbrowser, tempfile, subprocess, threading
 
 from PySide6.QtCore import Qt, QDate, QSize, QSizeF, QRectF, QMarginsF, QObject, Signal, QTimer, QByteArray, QBuffer, QIODevice, QUrl
-from PySide6.QtGui import (QAction, QColor, QBrush, QFont, QTextDocument, QPageLayout, QPageSize, QKeySequence,
+from PySide6.QtGui import (QAction, QPaintEngine, QColor, QBrush, QFont, QTextDocument, QPageLayout, QPageSize, QKeySequence,
                            QGuiApplication, QIcon, QImage, QPixmap, QPainter)
 from PySide6.QtWidgets import (
     QApplication, QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QGridLayout, QFormLayout, QSplitter,
@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.70"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.73"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -433,8 +433,11 @@ class Baza:
             c.execute("ALTER TABLE wykonawcy ADD COLUMN pieczatka BLOB")
         if "opcje_druku" not in self.kolumny("protokoly"):
             c.execute("ALTER TABLE protokoly ADD COLUMN opcje_druku TEXT")
+        if "wydrukowano" not in self.kolumny("protokoly"):
+            c.execute("ALTER TABLE protokoly ADD COLUMN wydrukowano TEXT")  # „2026-12-21 16:05|druk” albo „…|PDF”
         c.execute("CREATE TABLE IF NOT EXISTS wyk_mierniki(wyk_id INTEGER, miernik_id INTEGER)")
         c.execute("CREATE TABLE IF NOT EXISTS ceny_grup(grupa TEXT PRIMARY KEY, cena REAL)")
+        c.execute("CREATE TABLE IF NOT EXISTS wzory(id INTEGER PRIMARY KEY, nazwa TEXT, tresc TEXT)")
         if not self.q1("SELECT 1 FROM meta WHERE klucz='zest_odgr'"):
             if not self.q1("SELECT 1 FROM zest_pozycje WHERE tryb='Pomiary ODGR (każdy obwód)'"):
                 c.execute("UPDATE zest_pozycje SET poz=poz+1 WHERE poz>=1")
@@ -4254,6 +4257,7 @@ class DrzewoProtokolu(QTreeWidget):
         # Dodawanie
         m_dod = m.addMenu(st.standardIcon(QStyle.SP_FileDialogNewFolder), "Dodaj")
         m_dod.addAction(st.standardIcon(QStyle.SP_DirHomeIcon), "Pomieszczenie / punkt (np. Mieszkanie 01)…", self.ed.dodaj_obiekt)
+        menu_wzorow(m_dod, self.ed.db, self.ed.wstaw_wzor)
         m_dod.addSeparator()
         for grupa, typy in MENU_POMIAROW:
             if grupa is None:
@@ -4274,6 +4278,7 @@ class DrzewoProtokolu(QTreeWidget):
             m.addSeparator()
             if len(ws) == 1 and ws[0]["typ"] == "OBIEKT":
                 m.addAction("Zmień nazwę…	F2", self.ed.zmien_nazwe)
+                m.addAction(st.standardIcon(QStyle.SP_DirLinkIcon), "Zapisz jako wzór…", lambda: self.ed.zapisz_wzor(ws[0]))
             if all(w["typ"] != "OBIEKT" for w in ws):
                 m.addAction("Przenieś do…", self.ed.przenies_do)
             m.addAction(st.standardIcon(QStyle.SP_ArrowUp), "W górę	Ctrl+↑", lambda: self.ed.przesun(-1))
@@ -4302,6 +4307,7 @@ class EdycjaProtokolu(QWidget):
         self.bdod = QPushButton("Dodaj wyniki ▾"); self.bdod.setIcon(self.style().standardIcon(QStyle.SP_FileDialogNewFolder))
         m = QMenu(self)
         m.addAction(self.style().standardIcon(QStyle.SP_DirHomeIcon), "Obiekt – pomieszczenie / punkt (np. Mieszkanie 01)", self.dodaj_obiekt)
+        menu_wzorow(m, self.db, self.wstaw_wzor)
         m.addSeparator()
         for grupa, typy in MENU_POMIAROW:
             if grupa is None:
@@ -4696,6 +4702,46 @@ class EdycjaProtokolu(QWidget):
         if not ok or not t.strip():
             return
         w = dict(typ="OBIEKT", nazwa=t.strip(), rodzaj="Pomieszczenie", params={}, dzieci=[], wiersze=[])
+        akt = self.akt_wezel()
+        if akt and _idx(self.korzen, akt) >= 0:
+            self.korzen.insert(_idx(self.korzen, akt) + 1, w)
+        elif akt:
+            rodz = self.rodzic_obiekt(akt)
+            self.korzen.insert(_idx(self.korzen, rodz) + 1 if rodz else len(self.korzen), w)
+        else:
+            self.korzen.append(w)
+        self.zmieniono(); self.buduj_drzewo(w)
+
+    def zapisz_wzor(self, o):
+        dom = grupa_pomieszczenia(o["nazwa"])
+        n, ok = QInputDialog.getText(self, "Zapisz jako wzór", "Nazwa wzoru (np. Mieszkanie 2-pokojowe):", text=dom)
+        if not ok or not n.strip():
+            return
+        wz = obiekt_do_wzoru(o)
+        ist = self.db.q1("SELECT id FROM wzory WHERE nazwa=?", (n.strip(),))
+        if ist:
+            if not pytaj(self, f"Wzór „{n.strip()}” już jest. Zastąpić go układem z „{o['nazwa']}”?"):
+                return
+            self.db.x("UPDATE wzory SET tresc=? WHERE id=?", (json.dumps(wz, ensure_ascii=False), ist["id"]))
+        else:
+            self.db.x("INSERT INTO wzory(nazwa, tresc) VALUES(?,?)", (n.strip(), json.dumps(wz, ensure_ascii=False)))
+        ile = sum(1 for t in wz["tabele"] for r in t["wiersze"] if r["rodzaj"] == "P")
+        QMessageBox.information(self, APP, f"Zapisano wzór „{n.strip()}”: pomiary {len(wz['tabele'])}, obwody {ile} (bez wyników).\n\n"
+                                "Wstawisz go: Dodaj → Pomieszczenie z wzoru. Edycja: Kartoteki → Wzory pomieszczeń.")
+
+    def wstaw_wzor(self, wid):
+        r = self.db.q1("SELECT * FROM wzory WHERE id=?", (wid,))
+        if not r:
+            return
+        # podpowiedź nazwy: kolejny numer, np. „Mieszkanie 03”, gdy są już 01 i 02
+        baza = re.sub(r"\s*\d+[a-zA-Z]?$", "", r["nazwa"]).strip() or r["nazwa"]
+        nr = [m.group(1) for o in self.korzen if o["typ"] == "OBIEKT"
+              for m in [re.match(re.escape(baza) + r"\s*(\d+)", o["nazwa"] or "")] if m]
+        podp = f"{baza} {max(int(x) for x in nr) + 1:0{max(len(x) for x in nr)}d}" if nr else baza  # „01” → „02”
+        n, ok = QInputDialog.getText(self, "Pomieszczenie z wzoru", f"Nazwa pomieszczenia (wzór „{r['nazwa']}”):", text=podp)
+        if not ok or not n.strip():
+            return
+        w = wzor_do_obiektu(json.loads(r["tresc"] or "{}"), n.strip())
         akt = self.akt_wezel()
         if akt and _idx(self.korzen, akt) >= 0:
             self.korzen.insert(_idx(self.korzen, akt) + 1, w)
@@ -5484,6 +5530,30 @@ def drukarka():
     return pr
 
 
+def oznacz_wydruk(db, pids, jak):
+    """Zapisuje przy protokole datę ostatniego wydruku / zapisu PDF – widać ją na liście protokołów."""
+    teraz = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+    for pid in pids:
+        db.c.execute("UPDATE protokoly SET wydrukowano=? WHERE id=?", (f"{teraz}|{jak}", pid))
+    db.c.commit()
+    for w in QApplication.topLevelWidgets():
+        lista = getattr(w, "lista", None)
+        if lista is not None and hasattr(lista, "odswiez"):
+            lista.odswiez()
+
+
+def opis_wydruku(w):
+    if not w:
+        return ""
+    data, _, jak = w.partition("|")
+    try:
+        d = datetime.datetime.strptime(data, "%Y-%m-%d %H:%M")
+        data = d.strftime("%d.%m.%Y %H:%M")
+    except ValueError:
+        pass
+    return f"{data} ({jak})" if jak else data
+
+
 def okno_opcji_druku(rodzic, db, pid):
     """Opcje wydruku jednego protokołu (z edycji protokołu albo prosto z podglądu). Zwraca True, gdy zmieniono."""
     p = db.q1("SELECT * FROM protokoly WHERE id=?", (pid,))
@@ -5506,12 +5576,19 @@ def okno_opcji_druku(rodzic, db, pid):
 
 
 def podglad_wydruku(rodzic, db, pids):
+    if not kontrola_przed_wydrukiem(rodzic, db, pids):
+        return
     doc = [dokument(db, pids)]
     pr = drukarka()
     dlg = QPrintPreviewDialog(pr, rodzic)
     dlg.setWindowTitle("Podgląd wydruku")
     dlg.resize(1100, 900)
-    dlg.paintRequested.connect(lambda p: rysuj(doc[0], p))
+    def maluj(p):
+        rysuj(doc[0], p)
+        e = p.paintEngine()
+        if e is not None and e.type() != QPaintEngine.Picture:  # „Picture” = rysowanie samego podglądu, nie wydruk
+            oznacz_wydruk(db, pids, "PDF" if p.outputFormat() == QPrinter.PdfFormat else "druk")
+    dlg.paintRequested.connect(maluj)
     tb = dlg.findChild(QToolBar)
     if tb:
         def opcje():
@@ -5532,6 +5609,8 @@ def podglad_wydruku(rodzic, db, pids):
 
 
 def zapisz_pdf(rodzic, db, pids, sciezka=None):
+    if not sciezka and not isinstance(rodzic, QPrintPreviewDialog) and not kontrola_przed_wydrukiem(rodzic, db, pids):
+        return
     if not sciezka:
         p = db.q1("SELECT numer, obiekt_nazwa, lokalizacja FROM protokoly WHERE id=?", (pids[0],))
         miejsce = re.sub(r"\s+", " ", (p["lokalizacja"] or p["obiekt_nazwa"] or "").strip())  # lokalizacja (adres); bez niej nazwa obiektu
@@ -5543,6 +5622,7 @@ def zapisz_pdf(rodzic, db, pids, sciezka=None):
     pr.setOutputFormat(QPrinter.PdfFormat)
     pr.setOutputFileName(sciezka)
     rysuj(dokument(db, pids), pr)
+    oznacz_wydruk(db, pids, "PDF")
     return sciezka
 
 # ============================================================ ZESTAWIENIE
@@ -5855,7 +5935,7 @@ class OknoZestawienia(QWidget):
 # ============================================================ LISTA PROTOKOŁÓW
 class ListaProtokolow(QWidget):
     KOL = [("numer", "Numer"), ("data_bad", "Data"), ("status", "Status"), ("rodzaj", "Rodzaj"), ("utworzyl", "Utworzony przez"),
-           ("zlec_nazwa", "Zleceniodawca"), ("obiekt_nazwa", "Obiekt"), ("lokalizacja", "Lokalizacja")]
+           ("zlec_nazwa", "Zleceniodawca"), ("obiekt_nazwa", "Obiekt"), ("lokalizacja", "Lokalizacja"), ("wydrukowano", "Wydrukowano")]
 
     def __init__(self, glowne, db):
         super().__init__()
@@ -5950,8 +6030,11 @@ class ListaProtokolow(QWidget):
         self.t.setRowCount(len(rows))
         for i, r in enumerate(rows):
             for j, (k, _) in enumerate(self.KOL):
-                tekst = fmt_data(r[k]) if k == "data_bad" else (r[k] or "")
+                tekst = fmt_data(r[k]) if k == "data_bad" else (opis_wydruku(r[k]) if k == "wydrukowano" else (r[k] or ""))
                 it = QTableWidgetItem(tekst)
+                if k == "wydrukowano" and r[k]:
+                    it.setForeground(QBrush(QColor("#2E7D32")))
+                    it.setToolTip("Ostatni wydruk albo zapis PDF tego protokołu")
                 it.setData(Qt.UserRole, r["id"])
                 self.t.setItem(i, j, it)
         self.t.setSortingEnabled(True)
@@ -6053,36 +6136,366 @@ class ListaProtokolow(QWidget):
         self.db.c.commit(); self.odswiez()
 
 
+# ============================================================ WZORY POMIESZCZEŃ
+KLUCZE_WZORU = ("nazwa", "typ", "In", "Ia", "ta", "rodz", "Rd", "ciag")  # bez wyników pomiarów
+
+
+def obiekt_do_wzoru(o):
+    """Układ pomieszczenia bez wyników: tabele (rodzaj, ustawienia), grupy i nazwy obwodów z zabezpieczeniami."""
+    tab = []
+    for t in o.get("dzieci", []):
+        kl = set(KLUCZE_WZORU) | set(TYPY.get(t["typ"], {}).get("kopiuj", []))
+        wiersze = []
+        for r in t.get("wiersze", []):
+            if r["rodzaj"] == "G":
+                wiersze.append({"rodzaj": "G", "dane": {"nazwa": r["dane"].get("nazwa", "")}})
+            elif r["rodzaj"] == "P":
+                wiersze.append({"rodzaj": "P", "dane": {k: v for k, v in r["dane"].items() if k in kl and v not in (None, "")}})
+        tab.append({"typ": t["typ"], "nazwa": t.get("nazwa", ""), "params": dict(t.get("params", {})), "wiersze": wiersze})
+    return {"rodzaj": o.get("rodzaj") or "Pomieszczenie", "tabele": tab}
+
+
+def wzor_do_obiektu(wz, nazwa):
+    import copy
+    wz = copy.deepcopy(wz)
+    dzieci = []
+    for t in wz.get("tabele", []):
+        if t["typ"] not in TYPY:
+            continue
+        par = {k: dom for k, e_, o_, dom in TYPY[t["typ"]]["params"]}
+        par.update(t.get("params", {}))
+        dzieci.append(dict(typ=t["typ"], nazwa=t.get("nazwa", ""), params=par, dzieci=[], wiersze=t.get("wiersze", [])))
+    return dict(typ="OBIEKT", nazwa=nazwa, rodzaj=wz.get("rodzaj") or "Pomieszczenie", params={}, dzieci=dzieci, wiersze=[])
+
+
+def wzory(db):
+    return [(r["id"], r["nazwa"], json.loads(r["tresc"] or "{}")) for r in db.q("SELECT * FROM wzory ORDER BY nazwa")]
+
+
+def menu_wzorow(menu, db, wstaw):
+    """Podmenu „Pomieszczenie z wzoru” – lista odświeżana przy każdym otwarciu."""
+    sm = menu.addMenu(QApplication.style().standardIcon(QStyle.SP_DirLinkIcon), "Pomieszczenie z wzoru")
+
+    def pokaz():
+        sm.clear()
+        lista = wzory(db)
+        for wid, n, wz in lista:
+            ile = sum(1 for t in wz.get("tabele", []) for r in t.get("wiersze", []) if r["rodzaj"] == "P")
+            sm.addAction(f"{n}   ({', '.join(TYPY[t['typ']].get('skrot', t['typ']) for t in wz.get('tabele', []) if t['typ'] in TYPY)}; obwodów: {ile})",
+                         lambda wid=wid: wstaw(wid))
+        if not lista:
+            a = sm.addAction("(brak wzorów – kliknij prawym na pomieszczenie → „Zapisz jako wzór…”)"); a.setEnabled(False)
+        sm.addSeparator()
+        sm.addAction("Edytuj wzory…", lambda: OknoWzorow(menu.parentWidget(), db).exec())
+    sm.aboutToShow.connect(pokaz)
+    return sm
+
+
+class OknoWzorow(QDialog):
+    """Edycja wzorów pomieszczeń: tabele pomiarów i nazwy obwodów (jedna linia = jeden obwód, „# Łazienka” = grupa)."""
+    def __init__(self, rodzic, db):
+        super().__init__(rodzic)
+        self.db = db
+        self.setWindowTitle("Wzory pomieszczeń")
+        self.resize(1050, 620)
+        lay = QVBoxLayout(self)
+        lay.addWidget(QLabel("Wzór to układ pomieszczenia bez wyników: jakie pomiary i jakie obwody. Wstawiasz go w protokole: "
+                             "Dodaj → Pomieszczenie z wzoru. Nowy wzór najprościej zrobić z gotowego pomieszczenia: prawy przycisk "
+                             "w drzewie → „Zapisz jako wzór…”.", wordWrap=True))
+        sp = QSplitter(Qt.Horizontal)
+        # wzory
+        w1 = QWidget(); l1 = QVBoxLayout(w1); l1.setContentsMargins(0, 0, 0, 0)
+        l1.addWidget(QLabel("<b>Wzory</b>"))
+        self.l_wz = QListWidget(); self.l_wz.currentRowChanged.connect(self.pokaz_wzor); l1.addWidget(self.l_wz)
+        h1 = QHBoxLayout()
+        h1.addWidget(btn("Nowy", self.nowy, QStyle.SP_FileIcon)); h1.addWidget(btn("Nazwa…", self.nazwa))
+        h1.addWidget(btn("Usuń", self.usun, QStyle.SP_TrashIcon)); l1.addLayout(h1)
+        sp.addWidget(w1)
+        # tabele
+        w2 = QWidget(); l2 = QVBoxLayout(w2); l2.setContentsMargins(0, 0, 0, 0)
+        l2.addWidget(QLabel("<b>Pomiary we wzorze</b>"))
+        self.l_tab = QListWidget(); self.l_tab.currentRowChanged.connect(self.pokaz_tabele); l2.addWidget(self.l_tab)
+        h2 = QHBoxLayout()
+        b_dod = QPushButton("Dodaj pomiar ▾"); m = QMenu(self)
+        for grupa, typy in MENU_POMIAROW:
+            sm = m if grupa is None else m.addMenu(grupa)
+            for t in typy:
+                sm.addAction(f'{t} – {TYPY[t]["tytul"]}', lambda t=t: self.dodaj_tab(t))
+        b_dod.setMenu(m); h2.addWidget(b_dod)
+        h2.addWidget(btn("↑", lambda: self.przesun(-1))); h2.addWidget(btn("↓", lambda: self.przesun(1)))
+        h2.addWidget(btn("Usuń", self.usun_tab, QStyle.SP_TrashIcon)); l2.addLayout(h2)
+        sp.addWidget(w2)
+        # obwody
+        w3 = QWidget(); l3 = QVBoxLayout(w3); l3.setContentsMargins(0, 0, 0, 0)
+        l3.addWidget(QLabel("<b>Obwody</b> – jedna linia = jeden obwód; linia zaczynająca się od <b>#</b> to grupa (np. <i># Łazienka</i>)"))
+        self.ed = QPlainTextEdit(); self.ed.textChanged.connect(self.zmiana_tekstu); l3.addWidget(self.ed)
+        l3.addWidget(QLabel("<i>Zabezpieczenia (typ, In) zapisane przy obwodzie zostają, dopóki nie zmienisz jego nazwy.</i>", wordWrap=True))
+        sp.addWidget(w3)
+        sp.setSizes([260, 330, 460])
+        lay.addWidget(sp, 1)
+        bb = QDialogButtonBox(QDialogButtonBox.Close); bb.rejected.connect(self.reject); lay.addWidget(bb)
+        self._blok = False
+        self.wczytaj()
+
+    def wczytaj(self, zaznacz=None):
+        self.lista = wzory(self.db)
+        self._blok = True
+        self.l_wz.clear()
+        for wid, n, wz in self.lista:
+            self.l_wz.addItem(n)
+        self._blok = False
+        idx = next((i for i, x in enumerate(self.lista) if x[0] == zaznacz), 0)
+        if self.lista:
+            self.l_wz.setCurrentRow(idx)
+        else:
+            self.pokaz_wzor(-1)
+
+    def akt(self):
+        i = self.l_wz.currentRow()
+        return self.lista[i] if 0 <= i < len(self.lista) else None
+
+    def zapisz(self):
+        a = self.akt()
+        if a:
+            self.db.x("UPDATE wzory SET tresc=? WHERE id=?", (json.dumps(a[2], ensure_ascii=False), a[0]))
+
+    def pokaz_wzor(self, i):
+        self._blok = True
+        self.l_tab.clear(); self.ed.clear()
+        a = self.akt()
+        if a:
+            for t in a[2].get("tabele", []):
+                self.l_tab.addItem(f'{TYPY.get(t["typ"], {}).get("skrot", t["typ"])} – {TYPY.get(t["typ"], {}).get("tytul", "")}')
+        self._blok = False
+        if a and a[2].get("tabele"):
+            self.l_tab.setCurrentRow(0)
+        self.ed.setEnabled(bool(a and a[2].get("tabele")))
+
+    def tab(self):
+        a = self.akt(); i = self.l_tab.currentRow()
+        return a[2]["tabele"][i] if a and 0 <= i < len(a[2].get("tabele", [])) else None
+
+    def pokaz_tabele(self, i):
+        t = self.tab()
+        self._blok = True
+        self.ed.setPlainText("\n".join(("# " + r["dane"].get("nazwa", "")) if r["rodzaj"] == "G" else r["dane"].get("nazwa", "")
+                                       for r in (t or {}).get("wiersze", [])))
+        self.ed.setEnabled(t is not None)
+        self._blok = False
+
+    def zmiana_tekstu(self):
+        if self._blok:
+            return
+        t = self.tab()
+        if t is None:
+            return
+        stare = {}
+        for r in t.get("wiersze", []):
+            if r["rodzaj"] == "P":
+                stare.setdefault(r["dane"].get("nazwa", ""), r["dane"])
+        nowe = []
+        for linia in self.ed.toPlainText().split("\n"):
+            l = linia.strip()
+            if not l:
+                continue
+            if l.startswith("#"):
+                nowe.append({"rodzaj": "G", "dane": {"nazwa": l.lstrip("#").strip()}})
+            else:
+                d = dict(stare.get(l, {})); d["nazwa"] = l
+                nowe.append({"rodzaj": "P", "dane": d})
+        t["wiersze"] = nowe
+        self.zapisz()
+
+    def nowy(self):
+        n, ok = QInputDialog.getText(self, "Nowy wzór", "Nazwa wzoru (np. Mieszkanie 2-pokojowe):")
+        if ok and n.strip():
+            wid = self.db.x("INSERT INTO wzory(nazwa, tresc) VALUES(?,?)", (n.strip(), json.dumps({"rodzaj": "Pomieszczenie", "tabele": []})))
+            self.wczytaj(wid)
+
+    def nazwa(self):
+        a = self.akt()
+        if not a:
+            return
+        n, ok = QInputDialog.getText(self, "Nazwa wzoru", "Nazwa:", text=a[1])
+        if ok and n.strip():
+            self.db.x("UPDATE wzory SET nazwa=? WHERE id=?", (n.strip(), a[0])); self.wczytaj(a[0])
+
+    def usun(self):
+        a = self.akt()
+        if a and pytaj(self, f"Usunąć wzór „{a[1]}”?\n\nProtokołów to nie zmienia."):
+            self.db.x("DELETE FROM wzory WHERE id=?", (a[0],)); self.wczytaj()
+
+    def dodaj_tab(self, typ):
+        a = self.akt()
+        if not a:
+            QMessageBox.information(self, APP, "Najpierw utwórz albo wybierz wzór."); return
+        a[2].setdefault("tabele", []).append({"typ": typ, "nazwa": "", "params": {k: dom for k, e_, o_, dom in TYPY[typ]["params"]}, "wiersze": []})
+        self.zapisz(); n = len(a[2]["tabele"]) - 1
+        self.pokaz_wzor(self.l_wz.currentRow()); self.l_tab.setCurrentRow(n); self.ed.setFocus()
+
+    def usun_tab(self):
+        a = self.akt(); i = self.l_tab.currentRow()
+        if a and 0 <= i < len(a[2].get("tabele", [])):
+            del a[2]["tabele"][i]; self.zapisz(); self.pokaz_wzor(self.l_wz.currentRow())
+
+    def przesun(self, k):
+        a = self.akt(); i = self.l_tab.currentRow()
+        if a and 0 <= i < len(a[2]["tabele"]) and 0 <= i + k < len(a[2]["tabele"]):
+            t = a[2]["tabele"]; t[i], t[i + k] = t[i + k], t[i]
+            self.zapisz(); self.pokaz_wzor(self.l_wz.currentRow()); self.l_tab.setCurrentRow(i + k)
+
+
+# ============================================================ KONTROLA PRZED WYDRUKIEM
+def kontrola_protokolu(db, pid):
+    """Lista braków w protokole (puste wyniki, brak oceny, mierniki, daty…). Pusta lista = wszystko w porządku."""
+    p = db.q1("SELECT * FROM protokoly WHERE id=?", (pid,))
+    if not p:
+        return []
+    uw = []
+    if not (p["zlec_nazwa"] or "").strip():
+        uw.append("Brak zleceniodawcy.")
+    if not p["data_bad"]:
+        uw.append("Brak daty badania.")
+    if not p["nastepne"]:
+        uw.append("Brak daty następnych badań.")
+    if not (p["orzeczenie"] or "").strip() or not QTextDocument_tekst(p["orzeczenie"]).strip():
+        uw.append("Brak orzeczenia.")
+    if not db.q1("SELECT 1 FROM prot_wykonawcy WHERE prot_id=?", (pid,)):
+        uw.append("Nie wybrano wykonawcy pomiarów.")
+    mier = db.q("SELECT m.* FROM prot_mierniki pm JOIN mierniki m ON m.id=pm.miernik_id WHERE pm.prot_id=?", (pid,))
+    if not mier:
+        uw.append("Nie wybrano przyrządów pomiarowych (mierników).")
+    for m in mier:
+        if m["wazny_do"] and p["data_bad"] and m["wazny_do"] < p["data_bad"]:
+            uw.append(f"Miernik {m['nazwa']} (nr {m['numer']}): wzorcowanie ważne do {fmt_data(m['wazny_do'])} – przed datą badania!")
+    drzewo = wczytaj_drzewo(db, pid)
+    if not drzewo:
+        uw.append("Protokół nie ma żadnych wyników pomiarów.")
+
+    def tabela(t, gdzie):
+        d = TYPY.get(t["typ"])
+        if not d:
+            return
+        miejsce = (gdzie + " › " if gdzie else "") + (d.get("skrot") or t["typ"])
+        pom = [r for r in t["wiersze"] if r["rodzaj"] == "P"]
+        if not pom:
+            uw.append(f"{miejsce}: pusta tabela (bez obwodów)."); return
+        num = [k[0] for k in d["kol"] if k[2] == "n" and k[0] not in KLUCZE_WZORU]  # same wyniki, bez zabezpieczenia (In, ta…)
+        ma_oc = any(k[2] == "oc" for k in d["kol"])
+        bez = [r["dane"].get("nazwa") or "bez nazwy" for r in pom if num and not any(str(r["dane"].get(k, "")).strip() for k in num)]
+        if bez:
+            uw.append(f"{miejsce}: {len(bez)} obw. bez wyników ({', '.join(bez[:4])}{'…' if len(bez) > 4 else ''}).")
+        bez_oc = [r["dane"].get("nazwa") or "bez nazwy" for r in pom
+                  if ma_oc and not str(r["dane"].get("ocena", "")).strip() and any(str(r["dane"].get(k, "")).strip() for k in num)]
+        if bez_oc:
+            uw.append(f"{miejsce}: {len(bez_oc)} obw. bez oceny ({', '.join(bez_oc[:4])}{'…' if len(bez_oc) > 4 else ''}).")
+    for w in drzewo:
+        if w["typ"] == "OBIEKT":
+            for t in w["dzieci"]:
+                tabela(t, w["nazwa"])
+        else:
+            tabela(w, "")
+    return uw
+
+
+def QTextDocument_tekst(t):
+    if not t:
+        return ""
+    if jest_html(t):
+        d = QTextDocument(); d.setHtml(t); return d.toPlainText()
+    return t
+
+
+def kontrola_przed_wydrukiem(rodzic, db, pids):
+    """Zwraca True, gdy można drukować (brak braków albo użytkownik chce mimo to)."""
+    if not wczytaj_ustawienia().get("kontrola_druku", True) or rodzic is None:
+        return True
+    uw = []
+    for pid in pids:
+        u = kontrola_protokolu(db, pid)
+        if u:
+            nr = db.q1("SELECT numer FROM protokoly WHERE id=?", (pid,))["numer"]
+            uw += ([f"Protokół {nr}:"] if len(pids) > 1 else []) + ["  • " + x for x in u]
+    if not uw:
+        return True
+    m = QMessageBox(rodzic)
+    m.setWindowTitle(APP); m.setIcon(QMessageBox.Warning)
+    m.setText(f"<b>Sprawdź protokół przed wydrukiem</b> – znalazłem {sum(1 for x in uw if x.startswith('  •'))} braków:")
+    m.setInformativeText("\n".join(uw[:18]) + ("\n  … i więcej" if len(uw) > 18 else ""))
+    b_dalej = m.addButton("Drukuj mimo to", QMessageBox.AcceptRole)
+    m.addButton("Wróć i popraw", QMessageBox.RejectRole)
+    m.exec()
+    return m.clickedButton() == b_dalej
+
+
+# ============================================================ PRZYPOMNIENIA
+def terminy_badan(db, dni):
+    """Ostatnie protokoły (po lokalizacji), których następne badanie wypada w ciągu „dni” (albo już minęło)."""
+    gran = q2s(QDate.currentDate().addDays(dni))
+    return db.q("""SELECT p.*, z.telefon AS z_tel, z.email AS z_mail FROM protokoly p
+                   LEFT JOIN zleceniodawcy z ON z.id = p.zlec_id
+                   WHERE p.nastepne IS NOT NULL AND p.nastepne<>'' AND p.nastepne<=?
+                   AND p.id = (SELECT p2.id FROM protokoly p2 WHERE COALESCE(p2.lokalizacja,'')=COALESCE(p.lokalizacja,'')
+                               ORDER BY p2.data_bad DESC, p2.id DESC LIMIT 1)
+                   ORDER BY p.nastepne""", (gran,))
+
+
+def mierniki_do_wzorcowania(db, dni):
+    gran = q2s(QDate.currentDate().addDays(dni))
+    return db.q("SELECT * FROM mierniki WHERE COALESCE(aktywny,1)=1 AND wazny_do IS NOT NULL AND wazny_do<>'' AND wazny_do<=? "
+                "ORDER BY wazny_do", (gran,))
+
+
 class OknoAlarmow(QDialog):
     def __init__(self, rodzic, db):
         super().__init__(rodzic)
-        self.setWindowTitle("Alarmy – zbliżające się badania")
-        self.resize(1000, 500)
-        lay = QVBoxLayout(self)
-        h = QHBoxLayout(); h.addWidget(QLabel("Pokaż obiekty, których następne badanie wypada w ciągu:"))
-        self.dni = QSpinBox(); self.dni.setRange(1, 3650); self.dni.setValue(90); self.dni.setSuffix(" dni")
-        self.dni.valueChanged.connect(self.odswiez); h.addWidget(self.dni); h.addStretch(); lay.addLayout(h)
-        self.t = QTableWidget(0, 5); self.t.setHorizontalHeaderLabels(["Następne badanie", "Ostatni protokół", "Zleceniodawca", "Obiekt", "Lokalizacja"])
-        self.t.horizontalHeader().setStretchLastSection(True); self.t.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        lay.addWidget(self.t)
+        self.setWindowTitle("Alarmy – zbliżające się badania i wzorcowania")
+        self.resize(1150, 560)
         self.db = db
+        lay = QVBoxLayout(self)
+        h = QHBoxLayout(); h.addWidget(QLabel("Pokaż terminy w ciągu:"))
+        self.dni = QSpinBox(); self.dni.setRange(1, 3650); self.dni.setValue(90)
+        self.dni.setSuffix(" dni"); self.dni.valueChanged.connect(self.odswiez); h.addWidget(self.dni)
+        h.addWidget(QLabel("   <span style='color:#C00000'>czerwone – termin już minął</span>")); h.addStretch(); lay.addLayout(h)
+        lay.addWidget(QLabel("<b>Następne badania u klientów</b> (ostatni protokół z danej lokalizacji)"))
+        self.t = QTableWidget(0, 7)
+        self.t.setHorizontalHeaderLabels(["Następne badanie", "Ostatni protokół", "Zleceniodawca", "Obiekt", "Lokalizacja", "Telefon", "E-mail"])
+        self.t.horizontalHeader().setStretchLastSection(True); self.t.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        self.t.doubleClicked.connect(self.otworz)
+        self.t.setToolTip("Dwuklik – otwiera ostatni protokół")
+        lay.addWidget(self.t, 3)
+        lay.addWidget(QLabel("<b>Mierniki – ważność wzorcowania</b>"))
+        self.m = QTableWidget(0, 4); self.m.setHorizontalHeaderLabels(["Wzorcowanie ważne do", "Miernik", "Numer seryjny", "Typ"])
+        self.m.horizontalHeader().setStretchLastSection(True); self.m.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        lay.addWidget(self.m, 1)
         bb = QDialogButtonBox(QDialogButtonBox.Close); bb.rejected.connect(self.reject); lay.addWidget(bb)
         self.odswiez()
 
     def odswiez(self):
-        gran = q2s(QDate.currentDate().addDays(self.dni.value()))
-        rows = self.db.q("""SELECT p.* FROM protokoly p WHERE p.nastepne IS NOT NULL AND p.nastepne<>'' AND p.nastepne<=?
-                            AND p.id = (SELECT p2.id FROM protokoly p2 WHERE COALESCE(p2.lokalizacja,'')=COALESCE(p.lokalizacja,'')
-                                        ORDER BY p2.data_bad DESC, p2.id DESC LIMIT 1)
-                            ORDER BY p.nastepne""", (gran,))
+        dzis = q2s(QDate.currentDate())
+        rows = terminy_badan(self.db, self.dni.value())
         self.t.setRowCount(len(rows))
         for i, r in enumerate(rows):
-            for j, k in enumerate(["nastepne", "numer", "zlec_nazwa", "obiekt_nazwa", "lokalizacja"]):
+            for j, k in enumerate(["nastepne", "numer", "zlec_nazwa", "obiekt_nazwa", "lokalizacja", "z_tel", "z_mail"]):
                 tekst = fmt_data(r[k]) if k == "nastepne" else (r[k] or "")
-                it = QTableWidgetItem(tekst)
-                if r["nastepne"] < q2s(QDate.currentDate()):
+                it = QTableWidgetItem(tekst); it.setData(Qt.UserRole, r["id"])
+                if r["nastepne"] < dzis:
                     it.setForeground(QBrush(QColor("#C00000")))
                 self.t.setItem(i, j, it)
+        mi = mierniki_do_wzorcowania(self.db, self.dni.value())
+        self.m.setRowCount(len(mi))
+        for i, r in enumerate(mi):
+            for j, k in enumerate(["wazny_do", "nazwa", "numer", "typ"]):
+                it = QTableWidgetItem(fmt_data(r[k]) if k == "wazny_do" else (r[k] or ""))
+                if r["wazny_do"] < dzis:
+                    it.setForeground(QBrush(QColor("#C00000")))
+                self.m.setItem(i, j, it)
+
+    def otworz(self, idx):
+        it = self.t.item(idx.row(), 0)
+        gl = self.parent()
+        if it and hasattr(gl, "otworz_protokol"):
+            self.accept(); gl.otworz_protokol(it.data(Qt.UserRole))
 
 # ============================================================ OKNO GŁÓWNE
 
@@ -6109,6 +6522,16 @@ class DialogOpcjiProgramu(QDialog):
         self.chk_autokopia = QCheckBox("Twórz automatyczną kopię zapasową bazy przy zamykaniu programu")
         self.chk_autokopia.setChecked(bool(ust.get("autokopia_zamykanie", True)))
         fa.addRow(self.chk_autokopia)
+        hk = QHBoxLayout()
+        self.ed_kopie = QLineEdit(ust.get("folder_kopii", "")); self.ed_kopie.setPlaceholderText("domyślnie: folder „Kopie” obok bazy")
+        hk.addWidget(self.ed_kopie, 1)
+        def wybierz():
+            d = QFileDialog.getExistingDirectory(self, "Folder kopii zapasowych", self.ed_kopie.text() or os.path.expanduser("~"))
+            if d:
+                self.ed_kopie.setText(d)
+        hk.addWidget(btn("Wybierz…", wybierz, QStyle.SP_DirOpenIcon))
+        fa.addRow("Folder kopii:", hk)
+        fa.addRow(QLabel("<i>Kopie nie są usuwane – stare usuwasz sam.</i>"))
         lay.addWidget(gb_auto)
 
         gb_prot = QGroupBox("Nowe protokoły i dane użytkownika")
@@ -6128,7 +6551,17 @@ class DialogOpcjiProgramu(QDialog):
         fd = QVBoxLayout(gb_dr)
         fd.addWidget(QLabel("Co drukować, od nowej strony, numeracja, układ wyników – domyślnie dla wszystkich protokołów.", wordWrap=True))
         fd.addWidget(btn("Ustawienia wydruku…", self.ustaw_druk, QStyle.SP_FileDialogDetailedView))
+        self.chk_kontrola = QCheckBox("Sprawdzaj protokół przed wydrukiem i zapisem PDF (puste wyniki, brak oceny, mierniki…)")
+        self.chk_kontrola.setChecked(bool(ust.get("kontrola_druku", True))); fd.addWidget(self.chk_kontrola)
         lay.addWidget(gb_dr)
+
+        gb_pr = QGroupBox("Przypomnienia przy uruchomieniu (raz dziennie)")
+        fp2 = QFormLayout(gb_pr)
+        self.chk_przyp = QCheckBox("Pokazuj zbliżające się badania u klientów i wzorcowania mierników")
+        self.chk_przyp.setChecked(bool(ust.get("przypomnienia", True))); fp2.addRow(self.chk_przyp)
+        self.sp_przyp = QSpinBox(); self.sp_przyp.setRange(1, 365); self.sp_przyp.setSuffix(" dni")
+        self.sp_przyp.setValue(int(ust.get("przyp_dni", 30))); fp2.addRow("Z wyprzedzeniem:", self.sp_przyp)
+        lay.addWidget(gb_pr)
 
         bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
         bb.accepted.connect(self.accept)
@@ -6149,8 +6582,12 @@ class DialogOpcjiProgramu(QDialog):
             "autozapis_wl": self.chk_autozapis.isChecked(),
             "autozapis_min": self.sp_interwal.value(),
             "autokopia_zamykanie": self.chk_autokopia.isChecked(),
+            "folder_kopii": self.ed_kopie.text().strip(),
             "uzytkownik": self.ed_uzyt.text().strip(),
             "domyslne_lata_badan": self.sp_lata.value(),
+            "kontrola_druku": self.chk_kontrola.isChecked(),
+            "przypomnienia": self.chk_przyp.isChecked(),
+            "przyp_dni": self.sp_przyp.value(),
         }
 
 class Glowne(QMainWindow):
@@ -6171,17 +6608,19 @@ class Glowne(QMainWindow):
         m.addAction("Mierniki", lambda: OknoKartoteki(self, self.db, "mierniki").exec())
         m.addAction("Wykonawcy pomiarów", lambda: OknoWykonawcow(self, self.db).exec())
         m.addAction("Nazwy obwodów", lambda: OknoObwodow(self, self.db).exec())
+        m.addAction("Wzory pomieszczeń", lambda: OknoWzorow(self, self.db).exec())
         for k in ["orzeczenia", "rodzaje", "szablony"]:
             m.addAction(KARTOTEKI[k][0], lambda k=k: OknoKartoteki(self, self.db, k).exec())
         m.addSeparator()
-        m.addAction("Alarmy – zbliżające się badania", lambda: OknoAlarmow(self, self.db).exec())
+        m.addAction("Alarmy – badania i wzorcowania mierników", lambda: OknoAlarmow(self, self.db).exec())
         n = mb.addMenu("Narzędzia")
         n.addAction("Opcje programu…", self.opcje_programu)
         n.addSeparator()
         n.addAction("Kopia zapasowa bazy…", self.kopia)
-        n.addAction("Miejsce bazy danych (lokalnie / OneDrive)…", self.miejsce_bazy)
-        n.addAction("Wskaż inny plik bazy…", self.zmien_baze)
-        n.addAction("Moje imię i nazwisko (Utworzony przez)…", self.uzytkownik)
+        n.addAction("Przywróć z kopii zapasowej…", self.przywroc_kopie)
+        n.addAction("Otwórz folder kopii", self.otworz_folder_kopii)
+        n.addSeparator()
+        n.addAction("Baza danych – miejsce / inny plik…", self.baza_danych)
         n.addSeparator()
         n.addAction("Aktualność norm (katalog PKN)…", self.okno_norm)
         p = mb.addMenu("Pomoc")
@@ -6209,6 +6648,7 @@ class Glowne(QMainWindow):
         QTimer.singleShot(3000, lambda: threading.Thread(target=self._sprawdz_w_tle, daemon=True).start())
         self._sygnal_normy = _Sygnal(); self._sygnal_normy.gotowe.connect(self._pokaz_info_normy)
         QTimer.singleShot(8000, self._normy_co_miesiac)
+        QTimer.singleShot(2500, self._przypomnienia)
         self.karty = QTabWidget(); self.karty.setTabsClosable(True); self.karty.tabCloseRequested.connect(self.zamknij_idx)
         self.lista = ListaProtokolow(self, self.db)
         self.karty.addTab(self.lista, "Kartoteka protokołów")
@@ -6261,6 +6701,35 @@ class Glowne(QMainWindow):
         self.statusBar().showMessage(f"Normy do sprawdzenia w szablonach: {n} – Narzędzia → Aktualność norm (katalog PKN)")
         if pytaj(self, f"Sprawdzono normy w katalogu PKN: {n} ma nowsze wydanie albo jest wycofana.\n\nPokazać listę?"):
             self.okno_norm()
+
+    def _przypomnienia(self):
+        """Raz dziennie przy starcie: badania u klientów i wzorcowania mierników, których termin się zbliża."""
+        u = wczytaj_ustawienia()
+        dzis = datetime.date.today().isoformat()
+        if not u.get("przypomnienia", True) or u.get("przyp_data") == dzis:
+            return
+        u["przyp_data"] = dzis; zapisz_ustawienia(u)
+        dni = int(u.get("przyp_dni", 30))
+        bad, mier = terminy_badan(self.db, dni), mierniki_do_wzorcowania(self.db, dni)
+        if not bad and not mier:
+            return
+        linie = []
+        for r in bad[:10]:
+            kontakt = ", ".join(x for x in (r["z_tel"], r["z_mail"]) if x)
+            linie.append(f"• {fmt_data(r['nastepne'])} – {r['zlec_nazwa'] or ''}, {r['lokalizacja'] or r['obiekt_nazwa'] or ''}"
+                         + (f"  ({kontakt})" if kontakt else ""))
+        if len(bad) > 10:
+            linie.append(f"  … i jeszcze {len(bad) - 10}")
+        if mier:
+            linie.append("")
+            linie += [f"• Miernik {m['nazwa']} (nr {m['numer']}) – wzorcowanie ważne do {fmt_data(m['wazny_do'])}" for m in mier]
+        mb = QMessageBox(self); mb.setWindowTitle(APP); mb.setIcon(QMessageBox.Information)
+        mb.setText(f"<b>Przypomnienie – terminy w ciągu {dni} dni:</b> badania u klientów: {len(bad)}, wzorcowania mierników: {len(mier)}")
+        mb.setInformativeText("\n".join(linie))
+        b = mb.addButton("Pokaż Alarmy", QMessageBox.AcceptRole); mb.addButton("Zamknij", QMessageBox.RejectRole)
+        mb.exec()
+        if mb.clickedButton() == b:
+            OknoAlarmow(self, self.db).exec()
 
     def okno_norm(self):
         """Okno norm nie blokuje programu – sprawdzanie idzie w tle, a Ty możesz w tym czasie pisać protokoły."""
@@ -6326,14 +6795,12 @@ class Glowne(QMainWindow):
         ev.accept()
 
     def auto_kopia(self):
-        d = os.path.join(os.path.dirname(self.db.sciezka), "Kopie")
+        """Kopia bazy przy zamykaniu – jeden plik na dzień, w folderze z Opcji (albo „Kopie” obok bazy). Niczego nie usuwa."""
+        d = wczytaj_ustawienia().get("folder_kopii") or os.path.join(os.path.dirname(self.db.sciezka), "Kopie")
         os.makedirs(d, exist_ok=True)
         cel = os.path.join(d, "protokoly_" + datetime.date.today().isoformat() + ".db")
         self.db.c.commit()
         shutil.copy2(self.db.sciezka, cel)
-        kopie = sorted(f for f in os.listdir(d) if f.startswith("protokoly_"))
-        for f in kopie[:-30]:
-            os.remove(os.path.join(d, f))
 
     def kopia(self):
         s, _ = QFileDialog.getSaveFileName(self, "Kopia zapasowa", f"protokoly_kopia_{datetime.date.today()}.db", "Baza (*.db)")
@@ -6388,6 +6855,61 @@ class Glowne(QMainWindow):
         self.lista.db = self.db; self.lista.odswiez()
         self.statusBar().showMessage(f"Baza danych: {self.db.sciezka}")
 
+
+    def folder_kopii(self):
+        return wczytaj_ustawienia().get("folder_kopii") or os.path.join(os.path.dirname(self.db.sciezka), "Kopie")
+
+    def otworz_folder_kopii(self):
+        d = self.folder_kopii()
+        os.makedirs(d, exist_ok=True)
+        from PySide6.QtGui import QDesktopServices
+        from PySide6.QtCore import QUrl
+        QDesktopServices.openUrl(QUrl.fromLocalFile(d))
+
+    def baza_danych(self):
+        m = QMessageBox(self); m.setWindowTitle(APP); m.setIcon(QMessageBox.Question)
+        m.setText(f"<b>Baza danych:</b><br>{html.escape(self.db.sciezka)}")
+        m.setInformativeText("Przenieść bazę w inne miejsce (np. OneDrive), czy wskazać inny, istniejący plik bazy?")
+        b1 = m.addButton("Przenieś bazę…", QMessageBox.AcceptRole)
+        b2 = m.addButton("Wskaż inny plik…", QMessageBox.AcceptRole)
+        m.addButton("Anuluj", QMessageBox.RejectRole)
+        m.exec()
+        if m.clickedButton() == b1:
+            self.miejsce_bazy()
+        elif m.clickedButton() == b2:
+            self.zmien_baze()
+
+    def przywroc_kopie(self):
+        """Zastępuje bazę wybraną kopią. Przed podmianą zapisuje kopię obecnej bazy – nic nie przepada."""
+        d = self.folder_kopii()
+        s, _ = QFileDialog.getOpenFileName(self, "Wybierz kopię do przywrócenia", d if os.path.isdir(d) else os.path.dirname(self.db.sciezka),
+                                           "Baza (*.db)")
+        if not s:
+            return
+        if os.path.abspath(s) == os.path.abspath(self.db.sciezka):
+            QMessageBox.information(self, APP, "To jest obecnie używana baza – wybierz plik kopii."); return
+        try:
+            import sqlite3
+            t = sqlite3.connect(s); n = t.execute("SELECT count(*) FROM protokoly").fetchone()[0]; t.close()
+        except Exception:
+            QMessageBox.warning(self, APP, "Ten plik nie jest bazą programu (albo jest uszkodzony)."); return
+        if not pytaj(self, f"Przywrócić bazę z kopii:\n{os.path.basename(s)}  (protokołów: {n})?\n\n"
+                           "Obecna baza zostanie najpierw zapisana jako kopia „…_przed_przywroceniem”, więc niczego nie stracisz.\n"
+                           "Program uruchomi się ponownie."):
+            return
+        for i in range(self.karty.count() - 1, 0, -1):
+            w = self.karty.widget(i)
+            if isinstance(w, EdycjaProtokolu) and not w.czy_mozna_zamknac():
+                return
+        os.makedirs(d, exist_ok=True)
+        self.db.c.commit()
+        shutil.copy2(self.db.sciezka, os.path.join(d, "protokoly_" + datetime.datetime.now().strftime("%Y-%m-%d_%H%M") + "_przed_przywroceniem.db"))
+        self.db.c.close()
+        shutil.copy2(s, self.db.sciezka)
+        self._bez_pytania = True
+        from PySide6.QtCore import QProcess
+        QProcess.startDetached(sys.executable, sys.argv[1:] if getattr(sys, "frozen", False) else sys.argv)
+        QApplication.quit()
 
     def zmien_baze(self):
         s, _ = QFileDialog.getSaveFileName(self, "Wskaż plik bazy (istniejący lub nowy)", self.db.sciezka, "Baza (*.db)",
