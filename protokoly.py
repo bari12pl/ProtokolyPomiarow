@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.76"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.78"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -907,7 +907,7 @@ TYPY = {
     "ODGR": dict(
         skrot="ODGR", tytul="Badanie urządzeń piorunochronnych i uziomów",
         params=[("kr", "kr", ["1,0", "1,1", "1,2", "1,3", "1,4", "1,6", "1,8", "2,0"], "1,0"),
-                ("pog", "Pogoda", ["Słonecznie", "Pochmurno", "Po opadach", "Mróz"], "Słonecznie")],
+                ("pog", "Pogoda", ["Słonecznie", "Pochmurnie", "Deszczowo", "Po opadach", "Mróz"], "Słonecznie")],
         kol=[("nazwa", "Nazwa obwodu", "obw"), ("Ruz", "Ruz [Ω]", "n"), ("kr", "kr [-]", "c"), ("Ru", "Ru [Ω]", "c"),
              ("ciag", "Ciągłość [Tak/Nie]", "l:Tak|Nie"), ("Rw", "Rw [Ω]", "n"), ("ocena", "Ocena", "oc"), ("uw", "Uwagi", "t")],
         legenda="Lp – liczba porządkowa, Ruz – zmierzona rezystancja uziemienia, kr – współczynnik sezonowych zmian "
@@ -917,7 +917,7 @@ TYPY = {
     "UZIOM": dict(
         skrot="UZIOM", tytul="Badanie rezystancji uziemienia",
         params=[("kr", "kr", ["1,0", "1,1", "1,2", "1,3", "1,4", "1,6", "1,8", "2,0"], "1,0"),
-                ("pog", "Pogoda", ["Słonecznie", "Pochmurno", "Po opadach", "Mróz"], "Słonecznie")],
+                ("pog", "Pogoda", ["Słonecznie", "Pochmurnie", "Deszczowo", "Po opadach", "Mróz"], "Słonecznie")],
         kol=[("nazwa", "Nazwa obwodu", "obw"), ("Ruz", "Ruz [Ω]", "n"), ("kr", "kr [-]", "c"), ("Ru", "Ru [Ω]", "c"),
              ("Rw", "Rw [Ω]", "n"), ("ocena", "Ocena", "oc"), ("uw", "Uwagi", "t")],
         legenda="Lp – liczba porządkowa, Ruz – zmierzona rezystancja uziemienia, kr – współczynnik sezonowych zmian, "
@@ -1158,7 +1158,7 @@ TYPY_DODATKOWE = {
                   legenda="R U–V … R W–PE – rezystancje izolacji uzwojeń względem siebie i względem obudowy (PE), Rw – wymagana wartość. "
                           "Ocena pozytywna, jeżeli wszystkie wartości są ≥ Rw."),
     "Ro": dict(tytul="Badanie rezystywności gruntu", params=[("met", "Metoda", ["Wennera"], "Wennera"),
-                                                              ("pog", "Pogoda", ["Słonecznie", "Pochmurno", "Po opadach", "Mróz"], "Słonecznie")],
+                                                              ("pog", "Pogoda", ["Słonecznie", "Pochmurnie", "Deszczowo", "Po opadach", "Mróz"], "Słonecznie")],
                kol=[("nazwa", "Miejsce pomiaru", "obw"), ("a", "Rozstaw a [m]", "n"), ("R", "R [Ω]", "n"), ("ro", "ρ [Ωm]", "c"), UW],
                licz=_licz_ro, legenda="a – odległość między elektrodami, R – zmierzona rezystancja, ρ = 2·π·a·R – rezystywność gruntu (metoda Wennera)."),
     "OSW": dict(tytul="Badanie natężenia oświetlenia", params=[], kopiuj=["Ew", "Uow"],
@@ -1343,11 +1343,13 @@ def oblicz(typ, params, d):
             _ustaw_ocene_auto(d, "Tak" if ok else "Nie")
     elif typ in ("ODGR", "UZIOM"):
         kr = num(p.get("kr")) or 1.0
-        d["kr"] = kr
+        d["kr"] = f"{kr:.1f}".replace(".", ",")  # jak w PROTON+: 1,0 / 1,6
         ruz = num(d.get("Ruz"))
         d["Ru"] = round(ruz * kr, 2) if ruz is not None else None
         rw = num(d.get("Rw"))
-        if d["Ru"] is None or rw is None:
+        if d["Ru"] is None and rw is not None:
+            _ustaw_ocene_auto(d, "Nie")  # złącze / uziom bez pomiaru = ocena negatywna (jak w PROTON+)
+        elif d["Ru"] is None or rw is None:
             _ustaw_ocene_auto(d, "")
         else:
             ok = d["Ru"] <= rw and (typ == "UZIOM" or d.get("ciag", "Tak") != "Nie")
@@ -3471,6 +3473,8 @@ class PanelTabeli(QWidget):
                     d["typ"] = ost_r
         if rodzaj == "P" and self.w["typ"] in ("ODGR", "UZIOM") and "Rw" not in d:
             d["Rw"] = rw_domyslne(self.w["typ"])  # ostatnio wpisana wartość (na start ODGR 30 Ω jak w PROTON+)
+        if rodzaj == "P" and self.w["typ"] == "ODGR" and not d.get("ciag"):
+            d["ciag"] = "Tak"  # ciągłość domyślnie „Tak” (jak w PROTON+), zmieniasz na „Nie”, gdy jej brak
         poz = i + 1 if i >= 0 else len(self.w["wiersze"])
         self.w["wiersze"].insert(poz, {"rodzaj": rodzaj, "dane": d})
         self.wypelnij(); self.t.setCurrentCell(poz, 1); self.ed.zmieniono()
@@ -3684,6 +3688,8 @@ def powod_oceny(typ, params, d):
             cz.append(f"Ru = {fmt(ru)} Ω > Rw = {fmt(rw)} Ω")
         if typ == "ODGR" and d.get("ciag") == "Nie":
             cz.append("brak ciągłości")
+        if ru is None and rw is not None:
+            cz.append("brak pomiaru rezystancji")
         return ", ".join(cz)
     elif typ == "POCHR":
         r, rd = num(d.get("R")), num(d.get("Rd"))
@@ -5003,11 +5009,26 @@ class EdycjaProtokolu(QWidget):
     def czy_mozna_zamknac(self):
         if not self.zmiany:
             return True
-        r = QMessageBox.question(self, APP, "Zapisać zmiany w protokole?", QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel)
+        m = QMessageBox(QMessageBox.Question, APP, "Zapisać zmiany w protokole?", QMessageBox.Yes | QMessageBox.No | QMessageBox.Cancel, self)
+        u = wczytaj_ustawienia()
+        chk = QCheckBox("Zrób kopię zapasową bazy")
+        chk.setToolTip("Zapamiętywane – tak samo jak „Twórz kopię zapasową bazy przy zamykaniu programu” w Opcjach")
+        chk.setChecked(bool(u.get("autokopia_zamykanie", True)))
+        m.setCheckBox(chk)
+        r = m.exec()
+        if chk.isChecked() != bool(u.get("autokopia_zamykanie", True)):
+            u["autokopia_zamykanie"] = chk.isChecked(); zapisz_ustawienia(u)
+            if hasattr(self.gl, "ust"):
+                self.gl.ust["autokopia_zamykanie"] = chk.isChecked()
         if r == QMessageBox.Cancel:
             return False
         if r == QMessageBox.Yes:
             self.zapisz()
+        if chk.isChecked() and hasattr(self.gl, "auto_kopia"):
+            try:
+                self.gl.auto_kopia()
+            except Exception:
+                pass
         return True
 
 # ============================================================ WYDRUK
