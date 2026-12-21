@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.78"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.79"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -3777,10 +3777,10 @@ class PanelUwagi(QWidget):
     def generuj(self):
         """Lista pomiarów z oceną negatywną (na czerwono) oraz pomiarów z oceną pozytywną, które mają uwagę (na pomarańczowo).
         Ponowne użycie podmienia wcześniej wygenerowaną część – tekst wpisany ręcznie powyżej zostaje."""
-        neg, poz = [], []
+        sekcje = []  # (tytuł tabeli, [(linia, negatywna?)]) – w kolejności pomieszczeń i obwodów
         for w, sciezka in self.ed.wszystkie_tabele():
             typ = w["typ"]
-            n, p_, lp = [], [], 0
+            linie, lp = [], 0
             akt_grupa = ""
             for r in w["wiersze"]:
                 if r["rodzaj"] == "G":
@@ -3795,14 +3795,13 @@ class PanelUwagi(QWidget):
                 uw_w = (r["dane"].get("uw") or "").strip()
                 if o in OCENY_NEGATYWNE:
                     powod = powod_oceny(typ, w["params"], r["dane"])
-                    n.append(f"- {lp}. {pelna_nazwa}" + (f": {powod}" if powod else "") + f" – ocena: {o}" + (f" ({uw_w})" if uw_w else ""))
+                    linie.append((f"- {lp}. {pelna_nazwa}" + (f": {powod}" if powod else "") + f" – ocena: {o}" +
+                                  (f" ({uw_w})" if uw_w else ""), True))
                 elif uw_w:
-                    p_.append(f"- {lp}. {pelna_nazwa}: {uw_w}" + (f" (ocena: {o})" if o else ""))
-            tyt = f'{sciezka}{typ} – {TYPY[typ]["tytul"]}'
-            if n:
-                neg.append((tyt, n))
-            if p_:
-                poz.append((tyt, p_))
+                    linie.append((f"- {lp}. {pelna_nazwa}: {uw_w}" + (f" (ocena: {o})" if o else ""), False))
+            if linie:
+                sekcje.append((f'{sciezka}{typ} – {TYPY[typ]["tytul"]}', linie))
+        neg = poz = sekcje  # dla sprawdzenia „nic nie ma”
         doc = self.uw.tekst.document()
         from PySide6.QtGui import QTextCursor, QTextCharFormat
         stary = doc.find(NAGLOWEK_UWAG)
@@ -3831,15 +3830,13 @@ class PanelUwagi(QWidget):
         pom = QTextCharFormat(zwykly); pom.setForeground(QBrush(QColor(KOLOR_UWAGI)))
         pom_g = QTextCharFormat(pom); pom_g.setFontWeight(QFont.Bold)
         k.insertText(NAGLOWEK_UWAG, gruby)
-        for naglowek, sekcje, f_z, f_g in (("Pomiary z oceną negatywną:", neg, czerw, czerw_g),
-                                           ("Pomiary z oceną pozytywną – z uwagami:", poz, pom, pom_g)):
-            if not sekcje:
-                continue
-            k.insertBlock(); k.insertText(naglowek, f_g)
-            for tytul, linie in sekcje:
-                k.insertBlock(); k.insertText(tytul, gruby)
-                for l in linie:
-                    k.insertBlock(); k.insertText(l, f_z)
+        k.insertText("  (", zwykly); k.insertText("ocena negatywna", czerw_g); k.insertText(", ", zwykly)
+        k.insertText("ocena pozytywna z uwagą", pom_g); k.insertText(")", zwykly)
+        # każde pomieszczenie / tabela razem: najpierw nagłówek, potem jej obwody po kolei
+        for tytul, linie in sekcje:
+            k.insertBlock(); k.insertText(tytul, gruby)
+            for l, ujemna in linie:
+                k.insertBlock(); k.insertText(l, czerw if ujemna else pom)
         self.ed.zmieniono()
 
     def dodaj_wyk(self):
@@ -6428,7 +6425,9 @@ def kontrola_protokolu(db, pid):
             uw.append(f"{miejsce}: pusta tabela (bez obwodów)."); return
         num = [k[0] for k in d["kol"] if k[2] == "n" and k[0] not in KLUCZE_WZORU]  # same wyniki, bez zabezpieczenia (In, ta…)
         ma_oc = any(k[2] == "oc" for k in d["kol"])
-        bez = [r["dane"].get("nazwa") or "bez nazwy" for r in pom if num and not any(str(r["dane"].get(k, "")).strip() for k in num)]
+        # obwód z uwagą (np. „brak uziemienia”) nie ma wyniku celowo – nie ostrzegaj
+        bez = [r["dane"].get("nazwa") or "bez nazwy" for r in pom
+               if num and not any(str(r["dane"].get(k, "")).strip() for k in num) and not str(r["dane"].get("uw", "")).strip()]
         if bez:
             uw.append(f"{miejsce}: {len(bez)} obw. bez wyników ({', '.join(bez[:4])}{'…' if len(bez) > 4 else ''}).")
         bez_oc = [r["dane"].get("nazwa") or "bez nazwy" for r in pom
