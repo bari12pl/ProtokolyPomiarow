@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.69"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.70"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -6252,12 +6252,12 @@ class Glowne(QMainWindow):
 
         def praca():
             sprawdz_liste_norm(lista, po_normie=po_normie)
-            if any(x[2] in ("nowsza", "wycofana") for x in nowe):
+            if do_poprawienia(nowe):
                 self._sygnal_normy.gotowe.emit()
         threading.Thread(target=praca, daemon=True).start()
 
     def _pokaz_info_normy(self):
-        n = sum(1 for x in wczytaj_ustawienia().get("normy_wyniki", []) if x[2] in ("nowsza", "wycofana"))
+        n = do_poprawienia(wczytaj_ustawienia().get("normy_wyniki", []))
         self.statusBar().showMessage(f"Normy do sprawdzenia w szablonach: {n} – Narzędzia → Aktualność norm (katalog PKN)")
         if pytaj(self, f"Sprawdzono normy w katalogu PKN: {n} ma nowsze wydanie albo jest wycofana.\n\nPokazać listę?"):
             self.okno_norm()
@@ -6720,6 +6720,23 @@ def sprawdz_liste_norm(lista, czy_stop=lambda: False, po_normie=None, na_stan=No
     return wyniki, zostaly
 
 
+def z_decyzjami(wyniki):
+    """Normy, przy których wybrano „Zostaw tak”, nie są „do poprawienia” – dopóki PKN czegoś w nich nie zmieni
+    (inny wynik niż w chwili decyzji = norma wraca na listę)."""
+    zost = wczytaj_ustawienia().get("normy_zostaw", {})
+    out = []
+    for x in wyniki:
+        x = tuple(x)
+        if x[2] in ("nowsza", "wycofana") and zost.get(x[0]) == [x[1], x[2], x[3]]:
+            x = (x[0], x[1], "zostaw", "zostawione (Twoja decyzja) – " + x[3])
+        out.append(x)
+    return out
+
+
+def do_poprawienia(wyniki):
+    return sum(1 for x in z_decyzjami(wyniki) if x[2] in ("nowsza", "wycofana"))
+
+
 def scal_wyniki_norm(stare, nowe, wszystkie):
     """Łączy wyniki w kolejności listy norm z szablonów; normy niesprawdzone dostają opis „nie sprawdzono”."""
     d = {x[0]: tuple(x) for x in stare}
@@ -6753,6 +6770,10 @@ class OknoAktualnosciNorm(QDialog):
         self.b_spr = btn("Sprawdź wszystko od nowa", self.sprawdz, QStyle.SP_BrowserReload); h.addWidget(self.b_spr)
         h.addWidget(btn("Otwórz w przeglądarce", self.otworz, QStyle.SP_DirLinkIcon))
         h.addWidget(btn("Popraw w szablonie", self.popraw, QStyle.SP_DialogApplyButton))
+        b_z = btn("Zostaw tak", self.zostaw, QStyle.SP_DialogNoButton)
+        b_z.setToolTip("Świadomie zostawiasz normę w szablonie (np. wskazuje ją przepis). Zniknie z listy do poprawienia – "
+                       "wróci, gdy PKN coś w niej zmieni. Ponowne kliknięcie na zostawionej normie cofa decyzję.")
+        h.addWidget(b_z)
         self.l_wiedza = QLabel(opis_wiedzy_pkn()); self.l_wiedza.setStyleSheet("color:#555"); self.l_wiedza.setWordWrap(True)
         lay.addWidget(self.l_wiedza)
         self.tylko = QCheckBox("Pokaż tylko do sprawdzenia"); self.tylko.setChecked(True); self.tylko.toggled.connect(self.pokaz); h.addWidget(self.tylko)
@@ -6770,9 +6791,10 @@ class OknoAktualnosciNorm(QDialog):
         self.pokaz()
 
     def pokaz(self):
-        kolor = {"ok": "#2E7D32", "nowsza": "#C65911", "wycofana": "#C00000", "brak": "#777", "blad": "#777", "info": "#1F4E79", "nie": "#777", "seria": "#999"}
-        # „Pokaż tylko do sprawdzenia”: do poprawienia, nieznalezione i niesprawdzone; „bez roku” (informacja) ukryte
-        w = [x for x in self.wyniki if not self.tylko.isChecked() or x[2] in ("nowsza", "wycofana", "brak", "blad", "nie")]
+        kolor = {"ok": "#2E7D32", "nowsza": "#C65911", "wycofana": "#C00000", "brak": "#777", "blad": "#777", "info": "#1F4E79",
+                 "nie": "#777", "seria": "#999", "zostaw": "#7A7A7A"}
+        # „Pokaż tylko do sprawdzenia”: do poprawienia, nieznalezione i niesprawdzone; „bez roku” i „zostawione” ukryte
+        w = [x for x in z_decyzjami(self.wyniki) if not self.tylko.isChecked() or x[2] in ("nowsza", "wycofana", "brak", "blad", "nie")]
         self.t.setRowCount(len(w))
         for i, (nr, wyd, stan, opis) in enumerate(w):
             for j, v in enumerate([nr, wyd or "(bez roku)", opis]):
@@ -6780,7 +6802,7 @@ class OknoAktualnosciNorm(QDialog):
         if self._watek and self._watek.is_alive():
             return
         u = wczytaj_ustawienia()
-        n = sum(1 for x in self.wyniki if x[2] in ("nowsza", "wycofana"))
+        n = do_poprawienia(self.wyniki)
         nie = sum(1 for x in self.wyniki if x[2] in STANY_NIESPRAWDZONE)
         self.b_poz.setEnabled(any(x[2] in STANY_PONOW for x in self.wyniki))
         self.pods.setText((f"Ostatnie sprawdzenie: {u.get('normy_data', '—')}. " if u.get("normy_data") else "Jeszcze nie sprawdzano. ") +
@@ -6907,6 +6929,21 @@ class OknoAktualnosciNorm(QDialog):
             self.db.c.execute("UPDATE szablony SET tresc=? WHERE id=?", (t["tresc"].replace(stary, nowy), t["id"]))
         self.db.c.commit()
         self._ustaw_wynik(nr, "ok", f"poprawiono w szablonie: {nowy} (było {stary})", nowe_wyd)
+
+    def zostaw(self):
+        r = self.t.currentRow()
+        nr = self.t.item(r, 0).text() if r >= 0 and self.t.item(r, 0) else None
+        wiersz = next((x for x in self.wyniki if x[0] == nr), None)
+        if not wiersz:
+            QMessageBox.information(self, APP, "Zaznacz na liście normę."); return
+        u = wczytaj_ustawienia(); zost = u.setdefault("normy_zostaw", {})
+        if zost.get(nr) == [wiersz[1], wiersz[2], wiersz[3]]:
+            del zost[nr]; zapisz_ustawienia(u)  # cofnięcie decyzji
+            self.pokaz(); return
+        if wiersz[2] not in ("nowsza", "wycofana"):
+            QMessageBox.information(self, APP, "„Zostaw tak” dotyczy norm do poprawienia (pomarańczowych i czerwonych)."); return
+        zost[nr] = [wiersz[1], wiersz[2], wiersz[3]]; zapisz_ustawienia(u)
+        self.pokaz()
 
     def _ustaw_wynik(self, nr, stan, opis, wyd=None):
         self.wyniki = [(x[0], wyd if wyd is not None else x[1], stan, opis) if x[0] == nr else tuple(x) for x in self.wyniki]
