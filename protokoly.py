@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.73"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.74"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -1416,6 +1416,9 @@ class DymkiNaglowkow(QObject):
                 if g:
                     from PySide6.QtCore import QByteArray
                     obj.restoreGeometry(QByteArray.fromBase64(g.encode()))
+                    msh = obj.minimumSizeHint()
+                    if obj.width() < msh.width() or obj.height() < msh.height():
+                        obj.resize(max(obj.width(), msh.width()), max(obj.height(), msh.height()))
                     _na_ekranie(obj)
             elif ev.type() == QEvent.Hide and obj.property("_geo_ok"):
                 u = wczytaj_ustawienia()
@@ -1478,7 +1481,7 @@ def _kolumny_wg_naglowkow(t):
             continue
         it = t.horizontalHeaderItem(i)
         txt = it.text() if it else ""
-        w = max((fm.horizontalAdvance(x) for x in txt.split("\n")), default=0) + 16
+        w = max((fm.horizontalAdvance(x) for x in txt.split("\n")), default=0) + 24
         if txt and hv.sectionSize(i) < w:
             hv.resizeSection(i, w)
 
@@ -1579,7 +1582,16 @@ class EdytorFormularza(QDialog):
             if rodz == "txt":
                 e = QPlainTextEdit(w.get(klucz) or ""); e.setMinimumHeight(220)
             elif rodz == "data":
-                e = QDateEdit(s2q(w.get(klucz))); e.setCalendarPopup(True); e.setDisplayFormat("dd.MM.yyyy")
+                # pusta data = „brak” (np. miernik bez wpisanej daty wzorcowania) – przycisk „Usuń datę”
+                e = QDateEdit(); e.setCalendarPopup(True); e.setDisplayFormat("dd.MM.yyyy")
+                e.setMinimumDate(QDate(1900, 1, 1)); e.setSpecialValueText("— brak —")
+                d0 = QDate.fromString(w.get(klucz) or "", "yyyy-MM-dd")
+                e.setDate(d0 if d0.isValid() else e.minimumDate())
+                hb = QWidget(); hl = QHBoxLayout(hb); hl.setContentsMargins(0, 0, 0, 0); hl.addWidget(e, 1)
+                hl.addWidget(btn("Usuń datę", lambda _=False, e=e: e.setDate(e.minimumDate()), QStyle.SP_DialogResetButton))
+                self.ed[klucz] = e
+                f.addRow(etyk, hb)
+                continue
             elif isinstance(rodz, list):
                 e = QComboBox(); e.setEditable(True); e.addItems(rodz); e.setCurrentText(w.get(klucz) or "")
             else:
@@ -1597,7 +1609,7 @@ class EdytorFormularza(QDialog):
             if isinstance(e, QPlainTextEdit):
                 r[klucz] = e.toPlainText()
             elif isinstance(e, QDateEdit):
-                r[klucz] = q2s(e.date())
+                r[klucz] = "" if e.date() == e.minimumDate() else q2s(e.date())
             elif isinstance(e, QComboBox):
                 r[klucz] = e.currentText()
             else:
@@ -2937,7 +2949,8 @@ class PanelTabeli(QWidget):
             e.setCurrentText(str(w["params"].get(k, dom)))
             w["params"].setdefault(k, dom)
             e.currentTextChanged.connect(lambda v, k=k: self.zmiana_param(k, v))
-            e.setMinimumWidth(64)
+            dl = max([len(str(x)) for x in (opcje or [])] + [len(str(w["params"].get(k, dom))), 3])
+            e.setMinimumWidth(e.fontMetrics().horizontalAdvance("W" * min(dl, 12)) + 34)  # tekst + strzałka, przy każdej czcionce
             e.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
             self.par_box.addWidget(e)
             self.par_ed[k] = e
@@ -4368,11 +4381,12 @@ class EdycjaProtokolu(QWidget):
         self.b_sortuj.setText("Sortuj ▾")
         self.b_sortuj.setPopupMode(QToolButton.InstantPopup)
         ms = QMenu(self)
-        ms.addAction("Pomieszczenia alfabetycznie A–Z (1, 2, … 10)", self.sortuj_pomieszczenia)
-        ms.addAction("Pomieszczenia alfabetycznie Z–A", lambda: self.sortuj_pomieszczenia(True))
+        ms.addAction("Pomieszczenia A–Z  +  pomiary wg rodzaju (SWZ, RI…)", lambda: self.sortuj_pomieszczenia(False, True))
+        ms.addAction("Pomieszczenia Z–A  +  pomiary wg rodzaju (SWZ, RI…)", lambda: self.sortuj_pomieszczenia(True, True))
         ms.addSeparator()
-        ms.addAction("Pomiary w każdym pomieszczeniu alfabetycznie A–Z", self.sortuj_pomiary_az)
-        ms.addAction("Pomiary w każdym pomieszczeniu wg rodzaju (SWZ, RI…)", self.sortuj_pomiary)
+        ms.addAction("Tylko pomieszczenia A–Z (1, 2, … 10)", self.sortuj_pomieszczenia)
+        ms.addAction("Tylko pomiary wg rodzaju (SWZ, RI…)", self.sortuj_pomiary)
+        ms.addAction("Tylko pomiary alfabetycznie A–Z", self.sortuj_pomiary_az)
         self.b_sortuj.setMenu(ms)
         self.a_sortuj = tb_drzewo.addWidget(self.b_sortuj)
 
@@ -4675,11 +4689,16 @@ class EdycjaProtokolu(QWidget):
             obiekty[nazwy.index(v) - 1]["dzieci"].extend(ws)
         self.zmieniono(); self.buduj_drzewo(ws)
 
-    def sortuj_pomieszczenia(self, odwrotnie=False):
-        """Alfabetycznie po polsku (A, Ą, B, C, Ć…), bez względu na wielkość liter, liczby rosnąco (2 przed 10)."""
+    def sortuj_pomieszczenia(self, odwrotnie=False, z_pomiarami=False):
+        """Alfabetycznie po polsku (A, Ą, B, C, Ć…), bez względu na wielkość liter, liczby rosnąco (2 przed 10).
+        z_pomiarami – od razu także pomiary w każdym pomieszczeniu wg rodzaju (SWZ, RI…), jednym kliknięciem."""
         ob = sorted([o for o in self.korzen if o["typ"] == "OBIEKT"], key=lambda o: klucz_alfabetu(o["nazwa"]), reverse=odwrotnie)
         it = iter(ob)
         self.korzen[:] = [next(it) if x["typ"] == "OBIEKT" else x for x in self.korzen]
+        if z_pomiarami:
+            kol = {t: i for i, t in enumerate(KOLEJNOSC_TYPOW)}
+            for o in ob:
+                o["dzieci"].sort(key=lambda t: kol.get(t["typ"], 99))
         self.zmieniono(); self.buduj_drzewo()
 
     def sortuj_pomiary_az(self):
@@ -5755,7 +5774,7 @@ class OknoZestawienia(QWidget):
         self.t = QTableWidget(0, 5)
         self.t.setHorizontalHeaderLabels(["Rodzaj czynności", "Co liczyć", "Ilość", "Cena [zł]", "Wartość [zł]"])
         self.t.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
-        self.t.setColumnWidth(1, 300)
+        self.t.setColumnWidth(1, 340)
         self.t.cellChanged.connect(self.zmiana)
         lay.addWidget(self.t)
         self.suma = QLabel(); f = self.suma.font(); f.setBold(True); f.setPointSize(f.pointSize() + 2); self.suma.setFont(f)
@@ -6519,7 +6538,7 @@ class DialogOpcjiProgramu(QDialog):
         fa.addRow(self.chk_autozapis)
         fa.addRow("Częstotliwość autozapisu:", self.sp_interwal)
 
-        self.chk_autokopia = QCheckBox("Twórz automatyczną kopię zapasową bazy przy zamykaniu programu")
+        self.chk_autokopia = QCheckBox("Twórz kopię zapasową bazy przy zamykaniu programu")
         self.chk_autokopia.setChecked(bool(ust.get("autokopia_zamykanie", True)))
         fa.addRow(self.chk_autokopia)
         hk = QHBoxLayout()
@@ -6551,13 +6570,14 @@ class DialogOpcjiProgramu(QDialog):
         fd = QVBoxLayout(gb_dr)
         fd.addWidget(QLabel("Co drukować, od nowej strony, numeracja, układ wyników – domyślnie dla wszystkich protokołów.", wordWrap=True))
         fd.addWidget(btn("Ustawienia wydruku…", self.ustaw_druk, QStyle.SP_FileDialogDetailedView))
-        self.chk_kontrola = QCheckBox("Sprawdzaj protokół przed wydrukiem i zapisem PDF (puste wyniki, brak oceny, mierniki…)")
+        self.chk_kontrola = QCheckBox("Sprawdzaj protokół przed wydrukiem i zapisem PDF")
+        self.chk_kontrola.setToolTip("Ostrzega o brakach: puste wyniki, brak oceny lub orzeczenia, brak mierników, nieważne wzorcowanie")
         self.chk_kontrola.setChecked(bool(ust.get("kontrola_druku", True))); fd.addWidget(self.chk_kontrola)
         lay.addWidget(gb_dr)
 
         gb_pr = QGroupBox("Przypomnienia przy uruchomieniu (raz dziennie)")
         fp2 = QFormLayout(gb_pr)
-        self.chk_przyp = QCheckBox("Pokazuj zbliżające się badania u klientów i wzorcowania mierników")
+        self.chk_przyp = QCheckBox("Pokazuj zbliżające się badania i wzorcowania mierników")
         self.chk_przyp.setChecked(bool(ust.get("przypomnienia", True))); fp2.addRow(self.chk_przyp)
         self.sp_przyp = QSpinBox(); self.sp_przyp.setRange(1, 365); self.sp_przyp.setSuffix(" dni")
         self.sp_przyp.setValue(int(ust.get("przyp_dni", 30))); fp2.addRow("Z wyprzedzeniem:", self.sp_przyp)
