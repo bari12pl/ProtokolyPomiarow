@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.74"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.75"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -4381,12 +4381,11 @@ class EdycjaProtokolu(QWidget):
         self.b_sortuj.setText("Sortuj ▾")
         self.b_sortuj.setPopupMode(QToolButton.InstantPopup)
         ms = QMenu(self)
-        ms.addAction("Pomieszczenia A–Z  +  pomiary wg rodzaju (SWZ, RI…)", lambda: self.sortuj_pomieszczenia(False, True))
-        ms.addAction("Pomieszczenia Z–A  +  pomiary wg rodzaju (SWZ, RI…)", lambda: self.sortuj_pomieszczenia(True, True))
-        ms.addSeparator()
-        ms.addAction("Tylko pomieszczenia A–Z (1, 2, … 10)", self.sortuj_pomieszczenia)
-        ms.addAction("Tylko pomiary wg rodzaju (SWZ, RI…)", self.sortuj_pomiary)
-        ms.addAction("Tylko pomiary alfabetycznie A–Z", self.sortuj_pomiary_az)
+        a1 = ms.addAction("Od A do Z", lambda: self.sortuj_pomieszczenia(False, True))
+        a2 = ms.addAction("Od Z do A", lambda: self.sortuj_pomieszczenia(True, True))
+        for a_ in (a1, a2):
+            a_.setToolTip("Pomieszczenia alfabetycznie (Mieszkanie 1, 2, 10), a w każdym pomiary wg rodzaju: SWZ, RI, RCD")
+        ms.setToolTipsVisible(True)
         self.b_sortuj.setMenu(ms)
         self.a_sortuj = tb_drzewo.addWidget(self.b_sortuj)
 
