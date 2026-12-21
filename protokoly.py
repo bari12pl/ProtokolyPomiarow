@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.75"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.76"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -4384,7 +4384,7 @@ class EdycjaProtokolu(QWidget):
         a1 = ms.addAction("Od A do Z", lambda: self.sortuj_pomieszczenia(False, True))
         a2 = ms.addAction("Od Z do A", lambda: self.sortuj_pomieszczenia(True, True))
         for a_ in (a1, a2):
-            a_.setToolTip("Pomieszczenia alfabetycznie (Mieszkanie 1, 2, 10), a w każdym pomiary wg rodzaju: SWZ, RI, RCD")
+            a_.setToolTip("Pomieszczenia alfabetycznie (Mieszkanie 1, 2, 10), a w każdym pomiary alfabetycznie: ODGR, RCD, RI, SWZ")
         ms.setToolTipsVisible(True)
         self.b_sortuj.setMenu(ms)
         self.a_sortuj = tb_drzewo.addWidget(self.b_sortuj)
@@ -4690,14 +4690,21 @@ class EdycjaProtokolu(QWidget):
 
     def sortuj_pomieszczenia(self, odwrotnie=False, z_pomiarami=False):
         """Alfabetycznie po polsku (A, Ą, B, C, Ć…), bez względu na wielkość liter, liczby rosnąco (2 przed 10).
-        z_pomiarami – od razu także pomiary w każdym pomieszczeniu wg rodzaju (SWZ, RI…), jednym kliknięciem."""
-        ob = sorted([o for o in self.korzen if o["typ"] == "OBIEKT"], key=lambda o: klucz_alfabetu(o["nazwa"]), reverse=odwrotnie)
-        it = iter(ob)
-        self.korzen[:] = [next(it) if x["typ"] == "OBIEKT" else x for x in self.korzen]
-        if z_pomiarami:
-            kol = {t: i for i, t in enumerate(KOLEJNOSC_TYPOW)}
+        z_pomiarami – od razu także pomiary alfabetycznie po skrócie: w każdym pomieszczeniu i te bez pomieszczenia
+        (np. ODGR dodany bezpośrednio do protokołu)."""
+
+        def uloz(lista):
+            ob = sorted([o for o in lista if o["typ"] == "OBIEKT"], key=lambda o: klucz_alfabetu(o["nazwa"]), reverse=odwrotnie)
+            tb = [t for t in lista if t["typ"] != "OBIEKT"]
+            if z_pomiarami:
+                # pomiary alfabetycznie po skrócie: ODGR, RCD, RI-TNS, SWZ, UZIOM
+                tb.sort(key=lambda t: klucz_alfabetu((TYPY.get(t["typ"], {}).get("skrot") or t["typ"]) + " " + (t.get("nazwa") or "")),
+                        reverse=odwrotnie)
+            io, it_ = iter(ob), iter(tb)
+            lista[:] = [next(io) if x["typ"] == "OBIEKT" else next(it_) for x in lista]
             for o in ob:
-                o["dzieci"].sort(key=lambda t: kol.get(t["typ"], 99))
+                uloz(o["dzieci"])
+        uloz(self.korzen)
         self.zmieniono(); self.buduj_drzewo()
 
     def sortuj_pomiary_az(self):
