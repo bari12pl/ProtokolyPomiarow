@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.80"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.81"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -854,6 +854,25 @@ def fmt(v, d=2):
 
 # typ kolumny: t=tekst, n=liczba, obw=nazwa obwodu (wybór), zab=zabezpieczenie nadprądowe (wybór), rcd=RCD (wybór),
 # l:<a|b|c>=lista, c=wyliczana
+# współczynnik kr (sezonowe zmiany rezystywności gruntu) – lista jak w PROTON+: (wartość, opis)
+KR_UZIOMU = [
+    ("1,4", "Uziom poziomy, Grunt suchy"), ("2,2", "Uziom poziomy, Grunt wilgotny"), ("3,0", "Uziom poziomy, Grunt mokry"),
+    ("1,2", "Pionowy od 2.5 do 5m, Grunt suchy"), ("1,6", "Pionowy od 2.5 do 5m, Grunt wilgotny"),
+    ("2,0", "Pionowy od 2.5 do 5m, Grunt mokry"),
+    ("1,1", "Pionowy ponad 5m, Grunt suchy"), ("1,2", "Pionowy ponad 5m, Grunt wilgotny"), ("1,3", "Pionowy ponad 5m, Grunt mokry"),
+    ("1,3", "Kratowy SE < 900m², ro < 200Ω, Grunt suchy"), ("1,8", "Kratowy SE < 900m², ro < 200Ω, Grunt wilgotny"),
+    ("2,4", "Kratowy SE < 900m², ro < 200Ω, Grunt mokry"),
+    ("1,1", "Kratowy SE ≥ 900m², ro < 200Ω, Grunt suchy"), ("1,3", "Kratowy SE ≥ 900m², ro < 200Ω, Grunt wilgotny"),
+    ("1,4", "Kratowy SE ≥ 900m², ro < 200Ω, Grunt mokry"),
+    ("1,0", "Wewnątrz budynku lub sprawdzanie ciągłości"),
+]
+
+def _wartosc_z_opisu(v):
+    """„kr = 1,6, Typ uziomu: …” albo „1,6 – …” → „1,6”."""
+    m = re.match(r"\s*(?:kr\s*=\s*)?(\d+(?:[.,]\d+)?)", v or "")
+    return m.group(1).replace(".", ",") if m else v
+
+
 TYPY = {
     "SWZ": dict(
         skrot="SWZ", tytul="Badanie skuteczności ochrony przeciwporażeniowej przez samoczynne wyłączenie zasilania",
@@ -906,7 +925,7 @@ TYPY = {
                 "Ocena – ocena jest pozytywna, jeżeli 0,5·IΔn ≤ IA ≤ IΔn oraz tA ≤ tA dop."),
     "ODGR": dict(
         skrot="ODGR", tytul="Badanie urządzeń piorunochronnych i uziomów",
-        params=[("kr", "kr", ["1,0", "1,1", "1,2", "1,3", "1,4", "1,6", "1,8", "2,0"], "1,0"),
+        params=[("kr", "kr", KR_UZIOMU, "1,0"),
                 ("pog", "Pogoda", ["Słonecznie", "Pochmurnie", "Deszczowo", "Po opadach", "Mróz"], "Słonecznie")],
         kol=[("nazwa", "Nazwa obwodu", "obw"), ("Ruz", "Ruz [Ω]", "n"), ("kr", "kr [-]", "c"), ("Ru", "Ru [Ω]", "c"),
              ("ciag", "Ciągłość [Tak/Nie]", "l:Tak|Nie"), ("Rw", "Rw [Ω]", "n"), ("ocena", "Ocena", "oc"), ("uw", "Uwagi", "t")],
@@ -916,7 +935,7 @@ TYPY = {
                 "wyznaczona rezystancja jest mniejsza lub równa wartości wymaganej i zachowana jest ciągłość."),
     "UZIOM": dict(
         skrot="UZIOM", tytul="Badanie rezystancji uziemienia",
-        params=[("kr", "kr", ["1,0", "1,1", "1,2", "1,3", "1,4", "1,6", "1,8", "2,0"], "1,0"),
+        params=[("kr", "kr", KR_UZIOMU, "1,0"),
                 ("pog", "Pogoda", ["Słonecznie", "Pochmurnie", "Deszczowo", "Po opadach", "Mróz"], "Słonecznie")],
         kol=[("nazwa", "Nazwa obwodu", "obw"), ("Ruz", "Ruz [Ω]", "n"), ("kr", "kr [-]", "c"), ("Ru", "Ru [Ω]", "c"),
              ("Rw", "Rw [Ω]", "n"), ("ocena", "Ocena", "oc"), ("uw", "Uwagi", "t")],
@@ -2944,14 +2963,21 @@ class PanelTabeli(QWidget):
             lbl_p = QLabel(etyk)
             lbl_p.setSizePolicy(QSizePolicy.Fixed, QSizePolicy.Fixed)
             self.par_box.addWidget(lbl_p)
-            if opcje:
-                e = QComboBox(); e.setEditable(True); e.addItems(opcje)
-            else:
-                e = QComboBox(); e.setEditable(True)
-            e.setCurrentText(str(w["params"].get(k, dom)))
+            e = QComboBox(); e.setEditable(True)
+            z_opisem = bool(opcje) and isinstance(opcje[0], tuple)
+            if z_opisem:
+                # lista z opisem (np. kr: „kr = 1,6, Typ uziomu: Pionowy…”), a w polu zostaje sama wartość
+                for v_, op_ in opcje:
+                    e.addItem(f"kr = {v_}, Typ uziomu: {op_}" if k == "kr" else f"{v_} – {op_}", v_)
+                e.view().setMinimumWidth(max(e.fontMetrics().horizontalAdvance(e.itemText(i)) for i in range(e.count())) + 40)
+                e.activated.connect(lambda i, e=e: e.setEditText(e.itemData(i)))
+            elif opcje:
+                e.addItems(opcje)
+            e.setCurrentIndex(-1)
+            e.setEditText(str(w["params"].get(k, dom)))
             w["params"].setdefault(k, dom)
-            e.currentTextChanged.connect(lambda v, k=k: self.zmiana_param(k, v))
-            dl = max([len(str(x)) for x in (opcje or [])] + [len(str(w["params"].get(k, dom))), 3])
+            e.currentTextChanged.connect(lambda v, k=k, z=z_opisem: self.zmiana_param(k, _wartosc_z_opisu(v) if z else v))
+            dl = max([len(str(x[0] if isinstance(x, tuple) else x)) for x in (opcje or [])] + [len(str(w["params"].get(k, dom))), 3])
             e.setMinimumWidth(e.fontMetrics().horizontalAdvance("W" * min(dl, 12)) + 34)  # tekst + strzałka, przy każdej czcionce
             e.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Fixed)
             self.par_box.addWidget(e)
@@ -5585,6 +5611,25 @@ def oznacz_wydruk(db, pids, jak):
             lista.odswiez()
 
 
+def ikona_drukarki(kolor="#2E7D32"):
+    """Mała ikonka drukarki (rysowana – bez plików graficznych)."""
+    if not hasattr(ikona_drukarki, "_c"):
+        ikona_drukarki._c = {}
+    if kolor not in ikona_drukarki._c:
+        from PySide6.QtGui import QPixmap, QPainter, QPen
+        px = QPixmap(32, 32); px.fill(Qt.transparent)
+        p = QPainter(px); p.setRenderHint(QPainter.Antialiasing)
+        c = QColor(kolor)
+        p.setPen(QPen(c, 2)); p.setBrush(QColor("white"))
+        p.drawRect(9, 3, 14, 10)                      # kartka u góry
+        p.setBrush(c); p.drawRoundedRect(3, 12, 26, 11, 3, 3)   # korpus
+        p.setBrush(QColor("white")); p.drawRect(9, 19, 14, 10)  # wydruk
+        p.setPen(QPen(c, 1.5)); p.drawLine(12, 23, 20, 23); p.drawLine(12, 26, 18, 26)
+        p.end()
+        ikona_drukarki._c[kolor] = QIcon(px)
+    return ikona_drukarki._c[kolor]
+
+
 def opis_wydruku(w):
     if not w:
         return ""
@@ -5783,6 +5828,8 @@ class OknoZestawienia(QWidget):
         h.addWidget(btn("Dodaj pozycję", self.dodaj, QStyle.SP_FileIcon))
         h.addWidget(btn("Dodaj ODGR", self.dodaj_odgr, QStyle.SP_FileIcon))
         h.addWidget(btn("Usuń pozycję", self.usun, QStyle.SP_TrashIcon))
+        b_g = btn("↑", lambda: self.przesun(-1)); b_g.setToolTip("Przesuń zaznaczoną pozycję wyżej"); h.addWidget(b_g)
+        b_d = btn("↓", lambda: self.przesun(1)); b_d.setToolTip("Przesuń zaznaczoną pozycję niżej"); h.addWidget(b_d)
         self.az = QCheckBox("Sortuj alfabetycznie")
         self.az.setChecked(bool(wczytaj_ustawienia().get("zest_az", True)))
         self.az.setToolTip("Pozycje w kolejności alfabetycznej (A–Z). Wyłącz, żeby zostawić własną kolejność.")
@@ -5887,6 +5934,26 @@ class OknoZestawienia(QWidget):
         u = wczytaj_ustawienia(); u["zest_az"] = bool(v); zapisz_ustawienia(u)
         self.sortuj()
 
+    def przesun(self, k):
+        """Własna kolejność pozycji – przesunięcie wyłącza „Sortuj alfabetycznie” (inaczej by wróciło A–Z)."""
+        i = self.t.currentRow()
+        j = i + k
+        if i < 0 or not (0 <= j < self.t.rowCount()):
+            return
+        if self.az.isChecked():
+            self.az.blockSignals(True); self.az.setChecked(False); self.az.blockSignals(False)
+            u = wczytaj_ustawienia(); u["zest_az"] = False; zapisz_ustawienia(u)
+        dane = [(self.t.item(r, 0).text(), self.t.cellWidget(r, 1).currentText(), self.t.item(r, 2).text(),
+                 self.t.item(r, 3).text(), self.t.item(r, 0).data(Qt.UserRole)) for r in range(self.t.rowCount())]
+        dane[i], dane[j] = dane[j], dane[i]
+        stary = self.blok; self.blok = True
+        self.t.setRowCount(0)
+        for n, t, il, c, baza in dane:
+            self.dodaj(n, t, num(il) or 0, num(c) or 0, baza=baza)
+        self.blok = stary
+        self.przelicz(); self.autozapis()
+        self.t.setCurrentCell(j, 0)
+
     def sortuj(self):
         if not self.az.isChecked():
             return
@@ -5978,7 +6045,7 @@ class OknoZestawienia(QWidget):
 # ============================================================ LISTA PROTOKOŁÓW
 class ListaProtokolow(QWidget):
     KOL = [("numer", "Numer"), ("data_bad", "Data"), ("status", "Status"), ("rodzaj", "Rodzaj"), ("utworzyl", "Utworzony przez"),
-           ("zlec_nazwa", "Zleceniodawca"), ("obiekt_nazwa", "Obiekt"), ("lokalizacja", "Lokalizacja"), ("wydrukowano", "Wydrukowano")]
+           ("zlec_nazwa", "Zleceniodawca"), ("obiekt_nazwa", "Obiekt"), ("lokalizacja", "Lokalizacja"), ("wydrukowano", "Wydrukowany")]
 
     def __init__(self, glowne, db):
         super().__init__()
@@ -6008,6 +6075,10 @@ class ListaProtokolow(QWidget):
         self.t.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.t.setSortingEnabled(True)
         self.t.doubleClicked.connect(self.edytuj)
+        # „Wydrukowany” zaraz po numerze (jak w PROTON+) – ptaszek, można go też zaznaczyć / odznaczyć ręcznie
+        self.t.horizontalHeader().moveSection(len(self.KOL) - 1, 1)
+        self._ladowanie = False
+        self.t.itemChanged.connect(self._zmiana_wydruku)
         lay.addWidget(self.t, 1)
         self.info = QLabel(); lay.addWidget(self.info)
         self.odswiez()
@@ -6038,7 +6109,7 @@ class ListaProtokolow(QWidget):
                 self._ost_szer_widoku = avail
                 return
 
-            stale = {0: 85, 1: 92, 2: 80, 3: 145, 4: 130}
+            stale = {0: 85, 1: 92, 2: 80, 3: 145, 4: 130, 8: 195}
             min_5, min_6, min_7 = 160, 150, 150
             suma_min = sum(stale.values()) + min_5 + min_6 + min_7
             if avail > suma_min:
@@ -6068,6 +6139,7 @@ class ListaProtokolow(QWidget):
         QTimer.singleShot(0, lambda: self._dopasuj_kolumny(False))
 
     def odswiez(self):
+        self._ladowanie = True
         self.t.setSortingEnabled(False)
         rows = self.db.q("SELECT * FROM protokoly ORDER BY rok DESC, nr DESC, id DESC")
         self.t.setRowCount(len(rows))
@@ -6075,14 +6147,36 @@ class ListaProtokolow(QWidget):
             for j, (k, _) in enumerate(self.KOL):
                 tekst = fmt_data(r[k]) if k == "data_bad" else (opis_wydruku(r[k]) if k == "wydrukowano" else (r[k] or ""))
                 it = QTableWidgetItem(tekst)
-                if k == "wydrukowano" and r[k]:
+                if k == "wydrukowano":
+                    it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable | Qt.ItemIsUserCheckable)
+                    it.setCheckState(Qt.Checked if r[k] else Qt.Unchecked)
+                    if r[k]:
+                        it.setIcon(ikona_drukarki())
                     it.setForeground(QBrush(QColor("#2E7D32")))
-                    it.setToolTip("Ostatni wydruk albo zapis PDF tego protokołu")
+                    it.setToolTip("Ptaszek zaznacza się sam przy wydruku i zapisie PDF (z datą). Możesz go też zaznaczyć lub odznaczyć ręcznie.")
                 it.setData(Qt.UserRole, r["id"])
                 self.t.setItem(i, j, it)
         self.t.setSortingEnabled(True)
+        self._ladowanie = False
         self.info.setText(f"Protokoły: {len(rows)}      Baza danych: {self.db.sciezka}")
         self.filtr(self.sz.text())
+
+    def _zmiana_wydruku(self, it):
+        if self._ladowanie or self.t.column(it) != len(self.KOL) - 1:
+            return
+        pid = it.data(Qt.UserRole)
+        if it.checkState() == Qt.Checked:
+            w = self.db.q1("SELECT wydrukowano FROM protokoly WHERE id=?", (pid,))["wydrukowano"]
+            if not w:
+                w = datetime.datetime.now().strftime("%Y-%m-%d %H:%M") + "|ręcznie"
+                self.db.x("UPDATE protokoly SET wydrukowano=? WHERE id=?", (w, pid))
+        else:
+            w = None
+            self.db.x("UPDATE protokoly SET wydrukowano=NULL WHERE id=?", (pid,))
+        self._ladowanie = True
+        it.setText(opis_wydruku(w))
+        it.setIcon(ikona_drukarki() if w else QIcon())
+        self._ladowanie = False
 
     def filtr(self, s):
         s = s.lower()
