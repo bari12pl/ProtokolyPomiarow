@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.79"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.80"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -6666,7 +6666,8 @@ class Glowne(QMainWindow):
         n.addAction("Przywróć z kopii zapasowej…", self.przywroc_kopie)
         n.addAction("Otwórz folder kopii", self.otworz_folder_kopii)
         n.addSeparator()
-        n.addAction("Baza danych – miejsce / inny plik…", self.baza_danych)
+        n.addAction("Wczytaj bazę danych (np. z OneDrive)…", self.otworz_baze)
+        n.addAction("Przenieś bazę danych (np. na OneDrive)…", self.miejsce_bazy)
         n.addSeparator()
         n.addAction("Aktualność norm (katalog PKN)…", self.okno_norm)
         p = mb.addMenu("Pomoc")
@@ -6915,15 +6916,43 @@ class Glowne(QMainWindow):
     def baza_danych(self):
         m = QMessageBox(self); m.setWindowTitle(APP); m.setIcon(QMessageBox.Question)
         m.setText(f"<b>Baza danych:</b><br>{html.escape(self.db.sciezka)}")
-        m.setInformativeText("Przenieść bazę w inne miejsce (np. OneDrive), czy wskazać inny, istniejący plik bazy?")
-        b1 = m.addButton("Przenieś bazę…", QMessageBox.AcceptRole)
-        b2 = m.addButton("Wskaż inny plik…", QMessageBox.AcceptRole)
+        m.setInformativeText("• Przenieś obecną bazę – kopiuje tę bazę w nowe miejsce (np. na OneDrive) i od teraz używa jej tam.\n"
+                             "• Otwórz istniejącą bazę – używa bazy, która już gdzieś jest (np. na OneDrive z innego komputera). "
+                             "Obecna baza zostaje nietknięta.")
+        b1 = m.addButton("Przenieś obecną bazę…", QMessageBox.AcceptRole)
+        b2 = m.addButton("Otwórz istniejącą bazę…", QMessageBox.AcceptRole)
         m.addButton("Anuluj", QMessageBox.RejectRole)
         m.exec()
         if m.clickedButton() == b1:
             self.miejsce_bazy()
         elif m.clickedButton() == b2:
-            self.zmien_baze()
+            self.otworz_baze()
+
+    def otworz_baze(self):
+        """Wybór istniejącego pliku bazy (np. na OneDrive) – bez kopiowania; program uruchamia się ponownie."""
+        od = folder_onedrive()
+        start = next((x for x in (os.path.join(od, "ProtokolyPomiarow") if od else "", od or "") if x and os.path.isdir(x)),
+                     os.path.dirname(self.db.sciezka))
+        s, _ = QFileDialog.getOpenFileName(self, "Wczytaj bazę danych – wskaż plik protokoly.db", start, "Baza (*.db)")
+        if not s or os.path.normcase(os.path.abspath(s)) == os.path.normcase(os.path.abspath(self.db.sciezka)):
+            return
+        try:
+            import sqlite3
+            t = sqlite3.connect(s); n = t.execute("SELECT count(*) FROM protokoly").fetchone()[0]; t.close()
+        except Exception:
+            QMessageBox.warning(self, APP, "Ten plik nie jest bazą programu (albo jest uszkodzony)."); return
+        if not pytaj(self, f"Wczytać bazę:\n{s}\n(protokołów: {n})?\n\nObecna baza zostaje bez zmian. Program uruchomi się ponownie."):
+            return
+        for i in range(self.karty.count() - 1, 0, -1):
+            w = self.karty.widget(i)
+            if isinstance(w, EdycjaProtokolu) and not w.czy_mozna_zamknac():
+                return
+        self.db.c.commit()
+        self.ust["baza"] = s; zapisz_ustawienia(self.ust)
+        self._bez_pytania = True
+        from PySide6.QtCore import QProcess
+        QProcess.startDetached(sys.executable, sys.argv[1:] if getattr(sys, "frozen", False) else sys.argv)
+        QApplication.quit()
 
     def przywroc_kopie(self):
         """Zastępuje bazę wybraną kopią. Przed podmianą zapisuje kopię obecnej bazy – nic nie przepada."""
