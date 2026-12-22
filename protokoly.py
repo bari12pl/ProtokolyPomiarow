@@ -26,7 +26,7 @@ def _numer_budowania():
     return 0
 
 BUDOWA = _numer_budowania()
-WERSJA_PLIKU = "1.81"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
+WERSJA_PLIKU = "1.82"   # jeden numer wersji: w nazwie pliku, w programie i na GitHubie
 WERSJA = WERSJA_PLIKU
 
 
@@ -5835,12 +5835,20 @@ class OknoZestawienia(QWidget):
         self.az.setToolTip("Pozycje w kolejności alfabetycznej (A–Z). Wyłącz, żeby zostawić własną kolejność.")
         h.addWidget(self.az)
         h.addWidget(btn("Kopiuj do schowka", self.kopiuj))
+        self.podzial = QCheckBox("Wydruk z podziałem na adresy")
+        self.podzial.setToolTip("Na wydruku osobna tabelka i kwota dla każdego adresu (protokołu), a na końcu suma całości.")
+        self.podzial.setChecked(bool(wczytaj_ustawienia().get("zest_podzial", False)) and len(pids) > 1)
+        self.podzial.setVisible(len(pids) > 1)
+        self.podzial.toggled.connect(lambda v: (lambda u: (u.__setitem__("zest_podzial", bool(v)), zapisz_ustawienia(u)))(wczytaj_ustawienia()))
+        h.addWidget(self.podzial)
         h.addWidget(btn("Podgląd wydruku", self.drukuj, QStyle.SP_FileDialogContentsView))
         h.addStretch()
         h.addWidget(btn("Zamknij", self.zamknij, QStyle.SP_DialogCloseButton))
         lay.addLayout(h)
-        prot = [db.q1("SELECT numer, zlec_nazwa, obiekt_nazwa FROM protokoly WHERE id=?", (p,)) for p in pids]
-        self.opis = "Zestawienie dotyczy następujących protokołów:\n" + "\n".join(f'  – {r["numer"]}  {r["zlec_nazwa"] or ""}  {r["obiekt_nazwa"] or ""}' for r in prot)
+        prot = [db.q1("SELECT numer, zlec_nazwa, obiekt_nazwa, lokalizacja FROM protokoly WHERE id=?", (p,)) for p in pids]
+        self.prot = prot
+        self.opis = "Zestawienie dotyczy następujących protokołów:\n" + "\n".join(
+            "  – " + ",  ".join(x for x in (r["numer"], r["lokalizacja"], r["zlec_nazwa"], r["obiekt_nazwa"]) if x) for r in prot)
         l = QLabel(self.opis); lay.addWidget(l)
         self.t = QTableWidget(0, 5)
         self.t.setHorizontalHeaderLabels(["Rodzaj czynności", "Co liczyć", "Ilość", "Cena [zł]", "Wartość [zł]"])
@@ -6032,11 +6040,37 @@ class OknoZestawienia(QWidget):
         QMessageBox.information(self, APP, "Skopiowano – możesz wkleić do Excela lub e-maila.")
 
     def drukuj(self):
-        h = ["<html><body style='font-family:Arial'><h2>Zestawienie</h2><p>" + e(self.opis).replace("\n", "<br>") + "</p>",
-             "<table border='1' cellspacing='0' cellpadding='4' width='100%'><tr><th>Rodzaj czynności</th><th>Ilość</th><th>Cena</th><th>Wartość</th></tr>"]
-        for n, t, il, c, w in self.wiersze():
-            h.append(f"<tr><td>{e(n)}</td><td align='center'>{e(il)}</td><td align='right'>{e(c)} zł</td><td align='right'>{e(w)}</td></tr>")
-        h.append(f"</table><p align='right'><b>{e(self.suma.text())}</b></p></body></html>")
+        zl = lambda v: f"{v:,.2f} zł".replace(",", " ").replace(".", ",")
+        nag = "<table border='1' cellspacing='0' cellpadding='4' width='100%'><tr><th>Rodzaj czynności</th><th>Ilość</th><th>Cena</th><th>Wartość</th></tr>"
+        h = ["<html><body style='font-family:Arial'><h2>Zestawienie</h2><p>" + e(self.opis).replace("\n", "<br>") + "</p>"]
+        if self.podzial.isChecked() and len(self.pids) > 1:
+            # osobno dla każdego adresu (ilości liczone z jego protokołu), pozycje ręczne – wspólne, na końcu suma
+            wiersze = self.wiersze()
+            for pid, r in zip(self.pids, self.prot):
+                h.append(f"<h3>{e(r['lokalizacja'] or r['obiekt_nazwa'] or r['numer'])}</h3><p style='font-size:9pt'>Protokół {e(r['numer'])}"
+                         + (f", {e(r['zlec_nazwa'])}" if r["zlec_nazwa"] else "") + "</p>" + nag)
+                suma_a = 0
+                for n, t, il, c, w in wiersze:
+                    if t == "Ilość ręczna":
+                        continue
+                    ile = policz(self.db, [pid], t); cena = num(c) or 0
+                    if not ile:
+                        continue
+                    suma_a += ile * cena
+                    h.append(f"<tr><td>{e(n)}</td><td align='center'>{fmt(ile)}</td><td align='right'>{zl(cena)}</td><td align='right'>{zl(ile * cena)}</td></tr>")
+                h.append(f"</table><p align='right'><b>Razem dla adresu: {zl(suma_a)}</b></p>")
+            wsp = [x for x in wiersze if x[1] == "Ilość ręczna" and (num(x[2]) or 0) * (num(x[3]) or 0)]
+            if wsp:
+                h.append("<h3>Pozycje wspólne</h3>" + nag)
+                for n, t, il, c, w in wsp:
+                    h.append(f"<tr><td>{e(n)}</td><td align='center'>{e(il)}</td><td align='right'>{zl(num(c) or 0)}</td><td align='right'>{e(w)}</td></tr>")
+                h.append("</table>")
+            h.append(f"<p align='right' style='font-size:13pt'><b>{e(self.suma.text())}</b></p></body></html>")
+        else:
+            h.append(nag)
+            for n, t, il, c, w in self.wiersze():
+                h.append(f"<tr><td>{e(n)}</td><td align='center'>{e(il)}</td><td align='right'>{e(c)} zł</td><td align='right'>{e(w)}</td></tr>")
+            h.append(f"</table><p align='right'><b>{e(self.suma.text())}</b></p></body></html>")
         self._doc_druku = QTextDocument(); self._doc_druku.setHtml("".join(h))
         self._drukarka = drukarka()  # musi żyć tak długo jak okno podglądu (inaczej program się zamykał)
         dlg = QPrintPreviewDialog(self._drukarka, self); dlg.setWindowTitle("Podgląd wydruku – zestawienie"); dlg.resize(1000, 800)
